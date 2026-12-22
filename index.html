@@ -1,7 +1,12 @@
 <!doctype html>
+<!-- Open source used here, unmodified; licences in vendor/*.txt:
+     MediaPipe Tasks Vision 1.5.0 + EfficientDet-Lite0 (Apache-2.0) https://github.com/google-ai-edge/mediapipe
+     Mediabunny 1.66.8 (MPL-2.0) https://github.com/Vanilagy/mediabunny -->
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<!-- Nothing leaves the device: this also stops MediaPipe's usage statistics to Google. -->
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -33,6 +38,9 @@
   h1 { font-size: 17px; font-weight: 700; }
   h1 a { display: flex; align-items: center; gap: 8px; min-height: 44px; color: inherit; text-decoration: none; }
   h1 img { width: 28px; height: 28px; }
+  h1 span { line-height: 1.2; }
+  h1 small { display: block; text-align: right; font-size: 11px; font-weight: 400; color: var(--dim); }
+  [data-state=empty] h1 small { display: none; }  /* the first page has it at the bottom */
   header nav { display: flex; align-items: center; gap: 12px; }
   header .btn { background: none; padding: 0; color: var(--dim); }
   #help { width: 44px; padding: 0; background: none; color: var(--dim); }
@@ -114,7 +122,7 @@
 <body data-state="empty">
 <main>
   <header>
-    <h1><a id="home" href="./"><img id="logo" src="logo.png" alt="">J&amp;J FollowCam</a></h1>
+    <h1><a id="home" href="./"><img id="logo" src="logo.png" alt=""><span>J&amp;J FollowCam<small>by LGR</small></span></a></h1>
     <nav>
       <button id="help" aria-label="사용 가이드"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.2 9a2.9 2.9 0 0 1 5.6 1c0 1.9-2.8 2.4-2.8 4M12 17.2v.01"/></svg></button>
       <label class="btn" for="file">다른 영상</label>
@@ -131,7 +139,7 @@
       <p>한 명이든 둘 다든, 탭하면 끝.<br>영상은 폰 밖으로 나가지 않아요.</p>
       <label class="btn go big" for="file">영상 고르기</label>
       <p class="tip">10~30초 추천 · 긴 영상은 고른 뒤 자를 수 있어요</p>
-      <p class="about">v1.1.4 · 만든 사람 LGR</p>
+      <p class="about">v1.1.5 · LGR</p>
     </div>
     <div class="busy">
       <b id="pct">0%</b>
@@ -240,6 +248,6 @@
     </li>
   </ol>
 </dialog>
-<script type="module" src="app.js?v=1.1.4"></script>
+<script type="module" src="app.js?v=1.1.5"></script>
 </body>
 </html>
