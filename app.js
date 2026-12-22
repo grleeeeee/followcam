@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.3.1';  // same number as app.js in index.html: phones keep old files for a while
+import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.3.2';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
@@ -164,8 +164,8 @@ async function analyze() {
 
 // ---------- picking + tracking ----------
 
-/** The taps that count for person k. Following one, letting go doesn't exist and the second person rests. */
-const live = (k) => (S.both ? S.picks[k] : new Map(k ? [] : [...S.picks[0]].filter(([, b]) => !b.not)));
+/** The taps that count for person k. Following one, letting go doesn't exist. */
+const live = (k) => (S.both ? S.picks[k] : new Map([...S.picks[k]].filter(([, b]) => !b.not)));
 
 function rebuild() {
   dropResult();
@@ -270,7 +270,8 @@ $('who').onclick = (e) => {
   remember();
   // Two people: let the camera tighten when they're close. One: start from the widest crop.
   Object.assign(S, { both, upClose: false, hint: '', zoom: +($('zoom').value = both ? 2 : 1) });
-  if (!both && !S.picks[0].size) { S.picks.reverse(); S.sure.reverse(); }  // keep whoever is still followed
+  if (!both && S.picks.every((m) => m.size)) Object.assign(S, { picks: [new Map(), new Map()], sure: [new Map(), new Map()] });  // which of the two? ask
+  else if (!both && !S.picks[0].size) { S.picks.reverse(); S.sure.reverse(); }  // keep whoever is still followed
   rebuild();
 };
 /** The doubts being looked at, while the playhead is still around there. */
