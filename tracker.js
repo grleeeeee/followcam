@@ -101,29 +101,49 @@ export function personAt(p, people) {
 // RIVAL is how close a second candidate has to come to be worth a second look.
 const OTHER = 0.33, SAME = 0.2, CLEARLY = 0.1, RIVAL = 0.1;
 
+// Two are followed and one vanished right beside the other: how far from the other's box they can come out again.
+const BESIDE = 1.2;
+
+/** Sideways overlap of two boxes, as a share of the narrower one. */
+const overlap = (a, b) => (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) / Math.min(a.w, b.w);
+
 // ponytail: position + kit colour. Two people in the same colours can still swap in a clinch; the user re-taps.
 // Upgrade path: a person re-identification model.
-function follow(samples, start, kit, indices, out, taken) {
-  let last = start, missed = 0;
+// start = where they are, or {not: box}: "not that one", so they must be hidden by the other person.
+function follow(samples, start, kit, indices, out, other) {
+  let last = start.not ? null : start, missed = 0, hidden = !last, ban = start.not;
   for (const i of indices) {
+    const beside = other?.[i];
+    // Behind the other person: move along with them, size too. Anywhere else a spectator in the same colours would do.
+    if (hidden && beside) last = beside;
+    if (!last) continue;
     // ~0.35 box-heights per frame at 15 fps is already a fast lunge; look wider the longer they've been lost.
-    const gate = Math.min(0.35 + 0.25 * missed, 2.5);
+    const gate = hidden ? BESIDE : Math.min(0.35 + 0.25 * missed, 2.5);
     let best = null, bestScore = Infinity;
-    // Someone else is already on that box. A clinch (wider than tall) can hold them both.
-    const people = samples[i].people.filter((p) => p !== taken?.[i] || p.w > p.h);
+    let people = samples[i].people.filter((p) => p !== beside);  // someone else is already on that box
+    if (ban) {  // whoever the user let go stays let go
+      const still = people.filter((p) => cost(p, ban) < 0.25).sort((p, q) => cost(p, ban) - cost(q, ban))[0];
+      if (still) { ban = still; people = people.filter((p) => p !== still); }
+    }
     for (const p of people) {
       const near = cost(p, last), gap = colourGap(p.c, kit), size = p.h / last.h;
       // Spectators further back and head-only boxes are not them, however long they've been lost.
       if (size > 0.6 && size < 1.6 && near < gate && gap < OTHER && near + 2 * gap < bestScore) { best = p; bestScore = near + 2 * gap; }
     }
+    if (!best && beside && (hidden || overlap(last, beside) > 0.25)) {
+      hidden = true;
+      out[i] = beside;  // one box for the two of them
+      continue;
+    }
     // One person anywhere who is dressed like them: take them if we've been lost for a moment (occlusion, a cut in the
     // video), or if the one nearby is clearly worse, which means we drifted onto the opponent.
-    if (kit) {
+    if (kit && !hidden) {
       const [a, b] = people.map((p) => ({ p, gap: p.c ? colourGap(p.c, kit) : 1 })).sort((x, y) => x.gap - y.gap);
       const sure = a && a.gap < SAME && (!b || b.gap - a.gap > CLEARLY);
       if (sure && a.p.h > 0.6 * last.h && (best ? colourGap(best.c, kit) - a.gap > CLEARLY : missed >= 3)) best = a.p;
     }
     out[i] = best;
+    if (best) hidden = false;
     // Two people in a clinch come out as one box wider than tall. Keep the camera on it, but don't move our idea of
     // where ours is: once they separate, look from where they were alone.
     if (best && best.w <= best.h) { last = best; missed = 0; }
@@ -134,20 +154,32 @@ function follow(samples, start, kit, indices, out, taken) {
 const range = (a, b) => Array.from({ length: Math.max(b - a, 0) }, (_, i) => a + i);
 
 /**
- * Follows each picked person (keyframes: Map sampleIndex → box the user tapped) through the other frames.
- * A pick owns the frames up to the next pick; the first pick also runs backward to the start.
- * taken = the other person's boxes when two are followed.
+ * Follows a picked person through the other frames. keyframes: Map sampleIndex → box the user tapped, or {not: box}
+ * where they said "not that one". A tap owns the frames up to the next one; the first also runs backward to the start.
+ * After a "not", the next tap runs backward to it. other = the second person's boxes when two are followed; where one
+ * hides the other, both have the same box.
  */
-export function track(samples, keyframes, taken) {
+export function track(samples, keyframes, other) {
   const out = new Array(samples.length).fill(null);
-  const keys = [...keyframes.keys()].sort((a, b) => a - b);
+  const keys = [...keyframes.keys()].sort((a, b) => a - b), at = (k) => keyframes.get(k);
   // A hand-placed pin has no colours of its own, so it borrows them from another tap.
-  const known = keys.map((k) => keyframes.get(k).c).find(Boolean);
-  const kit = (k) => keyframes.get(k).c || known;
-  keys.forEach((k, n) => follow(samples, keyframes.get(k), kit(k), range(k + 1, n + 1 < keys.length ? keys[n + 1] : samples.length), out, taken));
-  if (keys.length) follow(samples, keyframes.get(keys[0]), kit(keys[0]), range(0, keys[0]).reverse(), out, taken);
-  for (const k of keys) out[k] = keyframes.get(k);  // a tap always counts, even where the detector saw nobody
+  const known = keys.map((k) => at(k).c).find(Boolean);
+  const run = (k, indices) => follow(samples, at(k), at(k).c || known, indices, out, other);
+  keys.forEach((k, n) => {
+    const next = keys[n + 1], between = range(k + 1, next ?? samples.length);
+    if (at(k).not && next !== undefined && !at(next).not) run(next, between.reverse());
+    else run(k, between);
+  });
+  if (keys.length) run(keys[0], range(0, keys[0]).reverse());
+  for (const k of keys) out[k] = at(k).not ? other?.[k] ?? null : at(k);  // a tap always counts, even where the detector saw nobody
   return out;
+}
+
+/** Follows two people. Each needs to know where the other is, so the first is followed again once the second is known. */
+export function trackBoth(samples, [one, two]) {
+  const alone = track(samples, one), second = track(samples, two, alone);
+  const first = track(samples, one, second.map((b, i) => (b === alone[i] ? null : b)));
+  return [first, track(samples, two, first)];
 }
 
 const kitOf = (keyframes) => [...keyframes.values()].find((b) => b.c)?.c;
@@ -158,18 +190,24 @@ export function whose(box, picks) {
   return b < a ? 1 : 0;
 }
 
-/** Someone was let go (was) and another person tapped instead (now): keeps the taps that look more like the new one. */
-export function repick(keyframes, was, now) {
-  if (was === now) return new Map(keyframes);
-  return new Map([...keyframes].filter(([, b]) => colourGap(b.c, now.c) < colourGap(b.c, was.c)));
+/**
+ * Someone was let go somewhere and another person (now) is tapped instead: drops the earlier taps that were clearly on
+ * the one let go. In doubt a tap stays, because losing the user's work is worse than one more correction.
+ */
+export function repick(keyframes, now) {
+  const gone = [...keyframes.values()].flatMap((b) => b.not ?? []);
+  const theirs = (b) => gone.some((g) => b.c && g.c && colourGap(b.c, g.c) < SAME && colourGap(b.c, now.c) - colourGap(b.c, g.c) > CLEARLY);
+  return new Map([...keyframes].filter(([, b]) => b.not || !theirs(b)));
 }
 
 /**
  * Stretches worth a second look: a clinch, found again after being lost, or a neighbour who fits nearly as well.
  * Returns [{from, to, look}] in sample indices; look = just past it, where it shows whether we came out on the right
- * person. A tap in there settles it. other = the second person's boxes: with both in frame only getting lost matters.
+ * person. A tap in there settles it, and so does an entry in sure (Map sampleIndex → box the user said is right) for as
+ * long as that box is still the one followed. other = the second person's boxes: with both in frame only getting lost
+ * matters, and hidden by the other is not lost.
  */
-export function doubts(samples, boxes, keyframes, other) {
+export function doubts(samples, boxes, keyframes, other, sure = new Map()) {
   const keys = [...keyframes.keys()].sort((a, b) => a - b), kit = kitOf(keyframes), found = [];
   if (!keys.length) return found;
   const walk = (indices) => {
@@ -191,10 +229,11 @@ export function doubts(samples, boxes, keyframes, other) {
   const forward = found.length;
   walk(range(0, keys[0]).reverse());
   return found.map(({ start, end }, n) => {
-    const look = Math.min(Math.max(end + (n < forward ? 3 : -3), 0), samples.length - 1);
+    const look = [3, 2, 1, 0].map((d) => end + (n < forward ? d : -d)).find((i) => boxes[i]);  // somewhere there is a box to judge
     return { from: Math.min(start, end), to: Math.max(start, end), look };
   }).filter(({ from, to, look }) => {
     const settled = samples[look].t;
+    if ([...sure].some(([i, b]) => i >= Math.min(from, look) && i <= Math.max(to, look) && boxes[i] === b)) return false;
     return !keys.some((k) => (k >= from && k <= to) || (look >= to ? k > to && samples[k].t < settled + 1 : k < from && samples[k].t > settled - 1));
   }).sort((a, b) => a.from - b.from);
 }
@@ -241,6 +280,8 @@ export function cropPath(samples, tracks, frame, aspect, zoom = 1, smoothing = 0
   const target = times.map((_, i) => (people.length ? around(people.map((p) => p[i])) : { x: frame.w / 2, y: frame.h / 2, w: 0, h: 0 }));
   let heights = times.map(() => full / zoom), tight = 0;
   if (tracks.length > 1) {
+    // One box for the two of them: whoever is behind sticks out a little.
+    if (samples.length) target.forEach((b, i) => { if (tracks[0][i] && tracks[0][i] === tracks[1][i]) { b.x -= 0.2 * b.h; b.w += 0.4 * b.h; } });
     const need = target.map((b) => Math.min(Math.max(1.1 * b.h, (1.1 * b.w) / aspect, full / zoom), full));
     // Widest over the window first, so averaging never cuts someone off. Slower than the pan, or the zoom pumps.
     const widest = times.map((t) => Math.max(...need.slice(firstIndex(times, t - 1), firstIndex(times, t + 1 + 1e-9))));

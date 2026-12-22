@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.1.1';  // same number as app.js in index.html: phones keep old files for a while
+import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.1.2';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
@@ -16,8 +16,9 @@ const S = window.fc = {
   samples: [], times: [], frame: { w: 0, h: 0 }, duration: 0,
   from: 0, to: 0,         // the part of the video to use
   both: false,            // follow two people
-  picks: [new Map(), new Map()],  // per person: sample index → box the user tapped
-  freed: [null, null],    // per person: the box they were let go at, until someone else is tapped
+  picks: [new Map(), new Map()],  // per person: sample index → box the user tapped, or {not: box} where they let one go
+  sure: [new Map(), new Map()],   // per person: sample index → box the user said is right
+  at: -1,                 // the doubtful spot being looked at (its sample index)
   history: [],            // picks before each change, for undo
   tracks: [], path: null, // per person: box per sample; crop window over time
   doubts: [],             // stretches worth a second look
@@ -52,7 +53,7 @@ async function load(file) {
   S.input?.dispose();
   Object.assign(S, {
     state: 'opening', progress: 0, error: '', hint: '', url: URL.createObjectURL(file), name: file.name.replace(/\.[^.]*$/, ''),
-    samples: [], times: [], both: false, picks: [new Map(), new Map()], freed: [null, null], history: [], tracks: [], path: null, doubts: [],
+    samples: [], times: [], both: false, picks: [new Map(), new Map()], sure: [new Map(), new Map()], at: -1, history: [], tracks: [], path: null, doubts: [],
     preview: false, zoom: 1, input: new Input({ source: new BlobSource(file), formats: ALL_FORMATS }), track: null,
   });
   $('zoom').value = 1;
@@ -161,8 +162,8 @@ async function analyze() {
 
 // ---------- picking + tracking ----------
 
-/** The taps that count for person k: none while they're let go. */
-const live = (k) => (S.freed[k] ? new Map() : S.picks[k]);
+/** The taps that count for person k. Following one, letting go doesn't exist and the second person rests. */
+const live = (k) => (S.both ? S.picks[k] : new Map(k ? [] : [...S.picks[0]].filter(([, b]) => !b.not)));
 
 function rebuild() {
   dropResult();
@@ -170,10 +171,9 @@ function rebuild() {
   if (!keys[0].size && !keys[1].size) {
     Object.assign(S, { tracks: [], path: null, doubts: [], preview: false });
   } else {
-    const first = track(S.samples, keys[0]);
-    S.tracks = S.both ? [first, track(S.samples, keys[1], first)] : [first];
+    S.tracks = S.both ? trackBoth(S.samples, keys) : [track(S.samples, keys[0])];
     S.path = cropPath(S.samples, S.tracks, S.frame, ASPECTS[S.aspect], S.zoom);
-    S.doubts = S.tracks.flatMap((boxes, k) => doubts(S.samples, boxes, keys[k], S.tracks[1 - k])).sort((p, q) => p.from - q.from);
+    S.doubts = S.tracks.flatMap((boxes, k) => doubts(S.samples, boxes, keys[k], S.tracks[1 - k], S.sure[k]).map((d) => ({ ...d, k }))).sort((p, q) => p.from - q.from);
   }
   const [w, h] = SIZES[S.aspect];
   if (out.width !== w || out.height !== h) { out.width = w; out.height = h; }
@@ -182,7 +182,8 @@ function rebuild() {
 }
 
 function remember() {
-  S.history.push({ both: S.both, zoom: S.zoom, picks: S.picks.map((keys) => new Map(keys)), freed: [...S.freed] });
+  const copy = (maps) => maps.map((m) => new Map(m));
+  S.history.push({ both: S.both, zoom: S.zoom, picks: copy(S.picks), sure: copy(S.sure) });
 }
 
 function dropResult() {
@@ -197,7 +198,9 @@ ov.addEventListener('click', (e) => {
   const p = { x: (e.offsetX - ox) / s, y: (e.offsetY - oy) / s };
   if (p.x < 0 || p.y < 0 || p.x > S.frame.w || p.y > S.frame.h) return;
   const i = nearest(S.times, video.currentTime);
-  const held = S.both ? S.tracks.map((boxes) => boxes[i]).filter(Boolean) : [];
+  const held = S.both ? [...new Set(S.tracks.map((boxes) => boxes[i]).filter(Boolean))] : [];
+  const out = [0, 1].filter((n) => S.picks[n].get(i)?.not);  // let go right here
+  const together = held.length === 1 && !out.length && S.tracks.every((boxes) => boxes[i]);  // one hides the other: one box for both
   const anyone = [...new Set([...S.samples[i].people, ...held])];
   // Both in place: a tap can only let one go, so a green box wins even behind a bigger yellow one.
   let box = (held.length === 2 && personAt(p, held)) || personAt(p, anyone);
@@ -214,17 +217,23 @@ ov.addEventListener('click', (e) => {
   }
   let k = 0;
   if (S.both) {
-    k = S.freed.indexOf(box);  // let go, then tapped again: it was them after all
-    const on = k < 0 ? S.tracks.findIndex((boxes) => boxes[i] === box) : -1;
-    if (on >= 0) {
+    if (held.includes(box)) {
       remember();
-      S.freed[on] = box;
-      S.hint = '해제했어요. 대신 따라갈 사람을 탭하세요.';
+      if (together) {
+        for (const n of [0, 1]) S.sure[n].set(i, box);
+        S.hint = '둘이 겹친 장면으로 확인했어요.';
+        return rebuild();
+      }
+      // Let go from here to the next tap only: what was fixed elsewhere stays.
+      const keys = S.picks[[0, 1].find((n) => S.tracks[n][i] === box && !out.includes(n))];
+      keys.set(i, { not: box });
+      if ([...keys.values()].every((b) => b.not)) keys.clear();
+      S.hint = keys.size ? '해제했어요. 맞는 사람을 탭하거나, 겹쳐 있으면 그냥 넘어가세요.' : '해제했어요. 대신 따라갈 사람을 탭하세요.';
       return rebuild();
     }
-    if (k < 0) k = [0, 1].findIndex((n) => !live(n).size);
+    k = [0, 1].findIndex((n) => !live(n).size);
     if (k < 0) {
-      const lost = [0, 1].filter((n) => !S.tracks[n][i]);
+      const lost = out.length ? out : [0, 1].filter((n) => together || !S.tracks[n][i]);
       if (!lost.length) {  // guessing whom to swap out went wrong too often
         S.hint = '이미 두 명이에요. 뺄 사람의 초록 박스를 먼저 탭해서 해제하세요.';
         return render();
@@ -233,9 +242,7 @@ ov.addEventListener('click', (e) => {
     }
   }
   remember();
-  if (S.freed[k]) S.picks[k] = repick(S.picks[k], S.freed[k], box);
-  S.freed[k] = null;
-  S.picks[k].set(i, box);
+  S.picks[k] = repick(S.picks[k], box).set(i, box);
   rebuild();
 });
 out.addEventListener('click', () => { if (S.state === 'ready') toggle(); });
@@ -250,9 +257,9 @@ const toggle = () => {
 };
 $('play').onclick = toggle;
 $('undo').onclick = () => {
-  const { both, zoom, picks, freed } = S.history.pop();
+  const { both, zoom, picks, sure } = S.history.pop();
   if (both !== S.both) S.zoom = +($('zoom').value = zoom);
-  Object.assign(S, { hint: '', both, picks, freed });
+  Object.assign(S, { hint: '', both, picks, sure });
   rebuild();
 };
 $('who').onclick = (e) => {
@@ -261,19 +268,27 @@ $('who').onclick = (e) => {
   remember();
   // Two people: let the camera tighten when they're close. One: start from the widest crop.
   Object.assign(S, { both, hint: '', zoom: +($('zoom').value = both ? 2 : 1) });
-  if (!both) {  // keep whoever is still followed
-    S.picks = [live(0).size ? live(0) : live(1), new Map()];
-    S.freed = [null, null];
-  }
+  if (!both && !S.picks[0].size) { S.picks.reverse(); S.sure.reverse(); }  // keep whoever is still followed
   rebuild();
 };
-// The first doubtful spot past the playhead, else the first of all.
+/** The doubts being looked at, while the playhead is still around there. */
+const here = () => S.doubts.filter((d) => d.look === S.at && Math.abs(video.currentTime - S.times[d.look]) < 1);
+// Looking at a doubtful spot: it's right, so settle it. Then on to the first one past the playhead, else the first of all.
 $('next').onclick = () => {
   video.pause();
+  const fine = here();
+  if (fine.length) {
+    remember();
+    for (const { k, look } of fine) S.sure[k].set(look, S.tracks[k][look]);
+    S.hint = '다 확인했어요. 한 번 재생해 보고 저장하세요.';
+    rebuild();
+    if (!S.doubts.length) return;
+  }
   const at = (d) => S.times[d.look];
-  const spots = [...S.doubts].sort((a, b) => a.look - b.look);
-  video.currentTime = at(spots.find((d) => at(d) > video.currentTime + 0.05) || spots[0]);
-  S.hint = S.both ? '초록 박스 둘이 맞는 사람인지 보세요. 잘못 잡힌 박스는 탭하면 해제돼요.' : '초록 박스가 맞는 사람인지 보고, 맞는 사람을 탭하세요. 그러면 표시가 없어져요.';
+  const spots = [...S.doubts].sort((a, b) => a.look - b.look), spot = spots.find((d) => at(d) > video.currentTime + 0.05) || spots[0];
+  S.at = spot.look;
+  video.currentTime = at(spot);
+  S.hint = S.both ? '맞으면 ‘맞아요, 다음’, 틀린 박스는 탭해서 해제하세요.' : '맞으면 ‘맞아요, 다음’, 아니면 맞는 사람을 탭하세요.';
   render();
 };
 $('preview').onclick = () => { S.preview = !S.preview; render(); };
@@ -390,6 +405,7 @@ function drawCrop(t, draw) {
   seek.value = t;
   $('time').textContent = `${clock(t - from)} / ${clock(to - from)}`;
   $('play').classList.toggle('playing', !video.paused);
+  $('next').textContent = here().length ? '맞아요, 다음' : `확인할 곳 ${S.doubts.length}`;
 })();
 
 // ---------- export ----------
@@ -467,7 +483,6 @@ function render() {
   $('preview').setAttribute('aria-pressed', S.preview);
   for (const b of $('aspect').children) b.setAttribute('aria-pressed', b.dataset.v === S.aspect);
   for (const b of $('who').children) b.setAttribute('aria-pressed', (b.dataset.v === '2') === S.both);
-  $('next').textContent = `확인할 곳 ${S.doubts.length}`;
   $('next').disabled = !S.doubts.length;
   [seek.min, seek.max] = span();
 
