@@ -260,7 +260,7 @@ function drawCrop(t, draw) {
   ctx.imageSmoothingQuality = 'high';
   const kx = out.width / r.w, ky = out.height / r.h;
   draw(ctx, -r.x * kx, -r.y * ky, S.frame.w * kx, S.frame.h * ky);
-  const size = Math.min(out.width, out.height) * 0.12, gap = size / 3;
+  const short = Math.min(out.width, out.height), size = short * 0.06, gap = short * 0.04;
   ctx.drawImage($('logo'), out.width - size - gap, out.height - size - gap, size, size);
 }
 
