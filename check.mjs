@@ -1,6 +1,6 @@
 // Self-check for tracker.js. Run: node check.mjs
 import assert from 'node:assert/strict';
-import { track, cropPath, personAt, nearest, signature, colourGap, middle, merge, ASPECTS } from './tracker.js';
+import { track, cropPath, personAt, nearest, signature, colourGap, middle, merge, doubts, whose, slowAt, toggleSlow, slowMap, slowSound, ASPECTS } from './tracker.js';
 
 // A walks right, B (bigger) walks left, they cross; A goes undetected at frame 30.
 const samples = [];
@@ -18,14 +18,14 @@ const fixed = track(samples, new Map([[10, pickA], [40, samples[40].people[0]]])
 assert.ok(fixed[39].w === 100 && fixed[40].w === 120 && fixed[59].w === 120, 'correction switches to B');
 
 const frame = { w: 1920, h: 1080 };
-const path = cropPath(samples, boxes, frame, ASPECTS['9:16']);
-assert.deepEqual(path.size, { w: 606, h: 1080 });
+const path = cropPath(samples, [boxes], frame, ASPECTS['9:16']);
+assert.ok(path.rects.every((r) => r.w === 607.5 && r.h === 1080), 'one person: the crop keeps its size');
 for (const r of path.rects) assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.w <= frame.w && r.y + r.h <= frame.h, 'crop inside frame');
 assert.ok(path.rectAt(3).x > path.rectAt(0.5).x, 'camera follows A to the right');
 const mid = path.rectAt((samples[20].t + samples[21].t) / 2).x;
 assert.ok(mid > path.rects[20].x && mid < path.rects[21].x, 'interpolates between frames');
 // Lost from 20 to 40: the camera keeps gliding instead of parking and jumping.
-const gap = cropPath(samples, boxes.map((b, i) => (i > 20 && i < 40 ? null : b)), frame, ASPECTS['9:16']);
+const gap = cropPath(samples, [boxes.map((b, i) => (i > 20 && i < 40 ? null : b))], frame, ASPECTS['9:16']);
 assert.ok(Math.abs(gap.rectAt(2).x - path.rectAt(2).x) < 5, 'glides across a lost stretch');
 
 // A tap where nobody was detected pins the camera there.
@@ -34,9 +34,9 @@ assert.equal(track(samples, new Map([[10, pickA], [30, pin]]))[30], pin, 'manual
 
 // Zoomed in on someone taller than the crop: the top of the box stays in frame.
 const tall = samples.map(() => ({ x: 900, y: 200, w: 200, h: 800 }));
-const head = cropPath(samples, tall, frame, 1, 2.5);
-assert.ok(head.rects[30].y <= 200 && head.rects[30].y + head.size.h > 200, 'head stays in frame');
-assert.deepEqual(cropPath([], [], frame, 1, 2).size, { w: 540, h: 540 }, 'empty input');
+const head = cropPath(samples, [tall], frame, 1, 2.5);
+assert.ok(head.rects[30].y <= 200 && head.rects[30].y + head.rects[30].h > 200, 'head stays in frame');
+assert.deepEqual(cropPath([], [[]], frame, 1, 2).rects, [{ x: 690, y: 270, w: 540, h: 540 }], 'empty input');
 
 assert.equal(personAt({ x: 150, y: 150 }, [{ x: 0, y: 0, w: 1000, h: 1000 }, { x: 100, y: 100, w: 100, h: 100 }]).w, 1000, 'ignores a small box inside the person');
 const two = [{ x: 0, y: 0, w: 100, h: 300 }, { x: 60, y: 0, w: 100, h: 280 }];
@@ -76,4 +76,46 @@ assert.ok(track(far, new Map([[0, far[0].people[0]]])).slice(1).every((b) => b =
 const clinch = [[who(100, red)], [{ x: 80, y: 100, w: 320, h: 300, c: red }], [who(100, red), who(220, red)]].map((people, i) => ({ t: i / 15, people }));
 const apart = track(clinch, new Map([[0, clinch[0].people[0]]]));
 assert.ok(apart[1].w === 320 && apart[2].x === 100, 'clinch');
+
+// Both: the second person never takes the first one's box, and the crop holds them both, tightening when they're close.
+const pickB = samples[10].people[0], boxesB = track(samples, new Map([[10, pickB]]), boxes);
+assert.ok(boxesB.every((b) => b?.w === 120), 'follows B');
+assert.equal(track([{ t: 0, people: [pickA] }, { t: 1 / 15, people: [pickA] }], new Map([[0, pickA]]), [null, pickA])[1], null, 'box taken');
+const pair = cropPath(samples, [boxes, boxesB], frame, 16 / 9, 3);
+pair.rects.forEach((r, i) => {
+  assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.w <= frame.w + 1e-6 && r.y + r.h <= frame.h + 1e-6, 'pair crop inside frame');
+  for (const b of [boxes[i], boxesB[i]]) if (b) assert.ok(b.x + b.w / 2 > r.x && b.x + b.w / 2 < r.x + r.w, `both in view at ${i}`);
+});
+assert.ok(pair.rects[35].h < pair.rects[0].h && pair.tight === 0, 'tightens when they meet');
+assert.ok(cropPath(samples, [boxes, boxesB], { w: 1920, h: 400 }, 9 / 16, 3).tight > 0.5, 'says when they do not fit');
+
+// A corrective tap goes to whoever wears that kit, or to whoever is lost.
+const R = who(0, red), B = who(0, blue), picks = [new Map([[0, R]]), new Map([[0, B]])];
+assert.deepEqual([whose(R, picks, [[B], [null]], 0), whose(B, picks, [[null], [R]], 0)], [0, 1], 'whose: kit');
+assert.equal(whose(R, [new Map([[0, R]]), new Map([[0, R]])], [[R], [null]], 0), 1, 'whose: the lost one');
+
+// Doubts: two people of the same height cross around sample 35; a tap just past it settles that.
+const cross = samples.map(({ t }, i) => ({ t, people: [100 + i * 10, 800 - i * 10].map((x) => ({ x, y: 100, w: 100, h: 300 })) }));
+const start = new Map([[10, cross[10].people[0]]]), mine = track(cross, start), unsure = doubts(cross, mine, start);
+assert.ok(unsure.length === 1 && unsure[0].from > 25 && unsure[0].to < 45 && unsure[0].look > unsure[0].to, 'flags the crossing');
+assert.equal(doubts(cross, mine, new Map([...start, [unsure[0].look, mine[unsure[0].look]]])).length, 0, 'a tap settles it');
+const late = new Map([[59, cross[59].people[0]]]), [before] = doubts(cross, track(cross, late), late);
+assert.ok(before.look < before.from, 'tracked backwards: look before it');
+assert.equal(doubts(cross, mine, start, mine).length, 0, 'both in frame: crossing is fine');
+
+// Slow motion
+assert.deepEqual(toggleSlow([], 0.2, 0, 10), [[0, 0.7]]);
+assert.deepEqual(toggleSlow([[1, 2], [5, 6]], 2.3, 0, 10), [[1, 2.8], [5, 6]], 'joins the one it touches');
+assert.deepEqual(toggleSlow([[1, 2], [5, 6]], 1.5, 0, 10), [[5, 6]], 'removes');
+assert.ok(slowAt([[1, 2]], 1) && !slowAt([[1, 2]], 2));
+const map = slowMap([[3, 4], [6, 6.5]], 2);
+assert.deepEqual([2, 3, 3.5, 4, 5, 6.5, 8].map(map.out), [0, 1, 2, 3, 4, 6, 7.5]);
+for (const t of [2, 3.2, 4, 6.1, 9]) assert.ok(Math.abs(map.src(map.out(t)) - t) < 1e-9, 'there and back');
+// A ramp stays a ramp at half slope, with no jump between chunks.
+const ramp = (from) => [Float32Array.from({ length: 100 }, (_, i) => from + i)];
+const slow = slowMap([[0, 1]], 0), one = slowSound(ramp(0), 1000, 0, slow, [-1]), two2 = slowSound(ramp(100), 1000, 0.1, slow, [99]);
+assert.ok(one.channels[0].length === 200 && two2.at === 0.2, 'twice as long');
+const joined = [...one.channels[0], ...two2.channels[0]];
+assert.ok(joined.every((v, i) => !i || Math.abs(v - joined[i - 1] - 0.5) < 1e-3), 'seamless');
+assert.deepEqual(slowSound(ramp(0), 1000, 0, slowMap([], 0), [-1]).channels[0].length, 100, 'normal speed keeps its length');
 console.log('tracker self-check OK');

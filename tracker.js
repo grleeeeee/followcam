@@ -97,18 +97,21 @@ export function personAt(p, people) {
   return under.filter((b) => b.h > 0.6 * tallest).sort((a, b) => off(a) - off(b))[0] ?? null;
 }
 
-// Tuned on one sparring clip with clearly different kit: OTHER rejects a neighbour, SAME is sure enough to jump to.
-const OTHER = 0.33, SAME = 0.2, CLEARLY = 0.1;
+// Tuned on one sparring clip with clearly different kit: OTHER rejects a neighbour, SAME is sure enough to jump to,
+// RIVAL is how close a second candidate has to come to be worth a second look.
+const OTHER = 0.33, SAME = 0.2, CLEARLY = 0.1, RIVAL = 0.1;
 
 // ponytail: position + kit colour. Two people in the same colours can still swap in a clinch; the user re-taps.
 // Upgrade path: a person re-identification model.
-function follow(samples, start, kit, indices, out) {
+function follow(samples, start, kit, indices, out, taken) {
   let last = start, missed = 0;
   for (const i of indices) {
     // ~0.35 box-heights per frame at 15 fps is already a fast lunge; look wider the longer they've been lost.
     const gate = Math.min(0.35 + 0.25 * missed, 2.5);
     let best = null, bestScore = Infinity;
-    for (const p of samples[i].people) {
+    // Someone else is already on that box. A clinch (wider than tall) can hold them both.
+    const people = samples[i].people.filter((p) => p !== taken?.[i] || p.w > p.h);
+    for (const p of people) {
       const near = cost(p, last), gap = colourGap(p.c, kit), size = p.h / last.h;
       // Spectators further back and head-only boxes are not them, however long they've been lost.
       if (size > 0.6 && size < 1.6 && near < gate && gap < OTHER && near + 2 * gap < bestScore) { best = p; bestScore = near + 2 * gap; }
@@ -116,7 +119,7 @@ function follow(samples, start, kit, indices, out) {
     // One person anywhere who is dressed like them: take them if we've been lost for a moment (occlusion, a cut in the
     // video), or if the one nearby is clearly worse, which means we drifted onto the opponent.
     if (kit) {
-      const [a, b] = samples[i].people.map((p) => ({ p, gap: p.c ? colourGap(p.c, kit) : 1 })).sort((x, y) => x.gap - y.gap);
+      const [a, b] = people.map((p) => ({ p, gap: p.c ? colourGap(p.c, kit) : 1 })).sort((x, y) => x.gap - y.gap);
       const sure = a && a.gap < SAME && (!b || b.gap - a.gap > CLEARLY);
       if (sure && a.p.h > 0.6 * last.h && (best ? colourGap(best.c, kit) - a.gap > CLEARLY : missed >= 3)) best = a.p;
     }
@@ -133,78 +136,177 @@ const range = (a, b) => Array.from({ length: Math.max(b - a, 0) }, (_, i) => a +
 /**
  * Follows each picked person (keyframes: Map sampleIndex → box the user tapped) through the other frames.
  * A pick owns the frames up to the next pick; the first pick also runs backward to the start.
+ * taken = the other person's boxes when two are followed.
  */
-export function track(samples, keyframes) {
+export function track(samples, keyframes, taken) {
   const out = new Array(samples.length).fill(null);
   const keys = [...keyframes.keys()].sort((a, b) => a - b);
   // A hand-placed pin has no colours of its own, so it borrows them from another tap.
   const known = keys.map((k) => keyframes.get(k).c).find(Boolean);
   const kit = (k) => keyframes.get(k).c || known;
-  keys.forEach((k, n) => follow(samples, keyframes.get(k), kit(k), range(k + 1, n + 1 < keys.length ? keys[n + 1] : samples.length), out));
-  if (keys.length) follow(samples, keyframes.get(keys[0]), kit(keys[0]), range(0, keys[0]).reverse(), out);
+  keys.forEach((k, n) => follow(samples, keyframes.get(k), kit(k), range(k + 1, n + 1 < keys.length ? keys[n + 1] : samples.length), out, taken));
+  if (keys.length) follow(samples, keyframes.get(keys[0]), kit(keys[0]), range(0, keys[0]).reverse(), out, taken);
   for (const k of keys) out[k] = keyframes.get(k);  // a tap always counts, even where the detector saw nobody
   return out;
 }
 
-const even = (x) => Math.max(2, Math.floor(x / 2) * 2);
+const kitOf = (keyframes) => [...keyframes.values()].find((b) => b.c)?.c;
 
-/** Person centre per sample; while they're lost the camera glides from the last known spot to the next one. */
-function centers(times, boxes, cropH) {
-  const known = [];
-  boxes.forEach((b, i) => {
-    // Person taller than the crop: keep the head in frame instead of centring on the waist.
-    if (b) known.push({ i, x: b.x + b.w / 2, y: Math.min(b.y + b.h / 2, b.y + cropH * 0.45) });
-  });
+/** Two people are followed and someone new was tapped at sample i: whose track was wrong (0 or 1)? */
+export function whose(box, picks, tracks, i) {
+  // Kit decides; between similar kits, whoever is lost right now.
+  const score = picks.map((keys, k) => colourGap(box.c, kitOf(keys)) - (tracks[k][i] ? 0 : 0.2));
+  return score[1] < score[0] ? 1 : 0;
+}
+
+/**
+ * Stretches worth a second look: a clinch, found again after being lost, or a neighbour who fits nearly as well.
+ * Returns [{from, to, look}] in sample indices; look = just past it, where it shows whether we came out on the right
+ * person. A tap in there settles it. other = the second person's boxes: with both in frame only getting lost matters.
+ */
+export function doubts(samples, boxes, keyframes, other) {
+  const keys = [...keyframes.keys()].sort((a, b) => a - b), kit = kitOf(keyframes), found = [];
+  if (!keys.length) return found;
+  const walk = (indices) => {
+    let last = keyframes.get(keys[0]), missed = 0, open = null;
+    for (const i of indices) {
+      const b = boxes[i];
+      if (keyframes.has(i)) { last = b; missed = 0; continue; }
+      if (!b) { missed++; continue; }
+      const score = (p) => cost(p, last) + 2 * colourGap(p.c, kit);
+      const rival = !other && samples[i].people.some((p) => p !== b && p.h > 0.6 * last.h && p.h < 1.6 * last.h && score(p) < score(b) + RIVAL);
+      const odd = missed >= 3 || rival || (!other && b.w > b.h);
+      if (b.w <= b.h) { last = b; missed = 0; }
+      if (!odd) continue;
+      if (open && Math.abs(samples[i].t - samples[open.end].t) < 1) open.end = i;
+      else found.push(open = { start: i, end: i });
+    }
+  };
+  walk(range(keys[0] + 1, samples.length));
+  const forward = found.length;
+  walk(range(0, keys[0]).reverse());
+  return found.map(({ start, end }, n) => {
+    const look = Math.min(Math.max(end + (n < forward ? 3 : -3), 0), samples.length - 1);
+    return { from: Math.min(start, end), to: Math.max(start, end), look };
+  }).filter(({ from, to, look }) => {
+    const settled = samples[look].t;
+    return !keys.some((k) => (k >= from && k <= to) || (look >= to ? k > to && samples[k].t < settled + 1 : k < from && samples[k].t > settled - 1));
+  }).sort((a, b) => a.from - b.from);
+}
+
+/** Box per sample with the gaps filled: it glides from the last known spot to the next one. null if never seen. */
+function fill(times, boxes) {
+  const known = boxes.flatMap((b, i) => (b ? [i] : []));
+  if (!known.length) return null;
   let n = 0;
   return times.map((t, i) => {
-    while (n < known.length && known[n].i < i) n++;
-    const a = known[n - 1], b = known[n];
-    if (!a || !b) return a || b;
-    const f = (t - times[a.i]) / (times[b.i] - times[a.i]);
-    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+    while (n < known.length && known[n] < i) n++;
+    const a = known[n - 1] ?? known[n], b = known[n] ?? a, p = boxes[a], q = boxes[b];
+    const f = a === b ? 0 : (t - times[a]) / (times[b] - times[a]);
+    return { x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f, w: p.w + (q.w - p.w) * f, h: p.h + (q.h - p.h) * f };
   });
 }
 
+const around = (all) => {
+  const x = Math.min(...all.map((b) => b.x)), y = Math.min(...all.map((b) => b.y));
+  return { x, y, w: Math.max(...all.map((b) => b.x + b.w)) - x, h: Math.max(...all.map((b) => b.y + b.h)) - y };
+};
+
 /** Centred moving average over ±win seconds (prefix sums keep it O(n)). */
-function smooth(times, pts, win) {
-  const sx = [0], sy = [0];
-  pts.forEach((p, i) => { sx.push(sx[i] + p.x); sy.push(sy[i] + p.y); });
+function smooth(times, values, win) {
+  const sum = [0];
+  values.forEach((v, i) => sum.push(sum[i] + v));
   return times.map((t) => {
     const lo = firstIndex(times, t - win), hi = firstIndex(times, t + win + 1e-9);
-    return { x: (sx[hi] - sx[lo]) / (hi - lo), y: (sy[hi] - sy[lo]) / (hi - lo) };
+    return (sum[hi] - sum[lo]) / (hi - lo);
   });
 }
 
 /**
- * Smooth crop window that keeps the tracked person centred. zoom >= 1 tightens it.
+ * Smooth crop window over time. tracks = one or two lists of boxes. One person: they stay centred and zoom >= 1
+ * tightens the crop. Two: both stay in view, and the crop widens and tightens with them, up to zoom.
  * smoothing = averaging window (± seconds, applied twice so the camera eases in and out):
  * bigger = calmer camera, looser on fast moves.
- * Returns {times, rects, size, rectAt(t)}; every rect has the same size.
+ * Returns {times, rects, rectAt(t), tight}; tight = share of the time two people don't fit side by side.
  */
-export function cropPath(samples, boxes, frame, aspect, zoom = 1, smoothing = 0.35) {
-  let w = frame.w, h = frame.h;
-  if (w / h > aspect) w = h * aspect; else h = w / aspect;
-  w = even(w / zoom);
-  h = even(h / zoom);
-  const place = (c) => ({
-    x: Math.min(Math.max(c.x - w / 2, 0), frame.w - w),
-    y: Math.min(Math.max(c.y - h / 2, 0), frame.h - h),
-    w, h,
-  });
-  const times = samples.map((s) => s.t);
-  let rects;
-  if (!boxes.some(Boolean)) {
-    if (!times.length) times.push(0);
-    rects = times.map(() => place({ x: frame.w / 2, y: frame.h / 2 }));
-  } else {
-    rects = smooth(times, smooth(times, centers(times, boxes, h), smoothing), smoothing).map(place);
+export function cropPath(samples, tracks, frame, aspect, zoom = 1, smoothing = 0.35) {
+  const full = Math.min(frame.h, frame.w / aspect);  // the tallest crop that fits the frame
+  const times = samples.length ? samples.map((s) => s.t) : [0];
+  const people = tracks.map((boxes) => fill(times, boxes)).filter(Boolean);
+  const target = times.map((_, i) => (people.length ? around(people.map((p) => p[i])) : { x: frame.w / 2, y: frame.h / 2, w: 0, h: 0 }));
+  let heights = times.map(() => full / zoom), tight = 0;
+  if (tracks.length > 1) {
+    const need = target.map((b) => Math.min(Math.max(1.1 * b.h, (1.1 * b.w) / aspect, full / zoom), full));
+    // Widest over the window first, so averaging never cuts someone off. Slower than the pan, or the zoom pumps.
+    const widest = times.map((t) => Math.max(...need.slice(firstIndex(times, t - 1), firstIndex(times, t + 1 + 1e-9))));
+    heights = smooth(times, smooth(times, widest, 0.5), 0.5);
+    tight = target.filter((b) => b.w > full * aspect).length / times.length;
   }
+  const pan = (values) => smooth(times, smooth(times, values, smoothing), smoothing);
+  const xs = pan(target.map((b) => b.x + b.w / 2));
+  // Person taller than the crop: keep the head in frame instead of centring on the waist.
+  const ys = pan(target.map((b, i) => Math.min(b.y + b.h / 2, b.y + heights[i] * 0.45)));
+  const clamp = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
+  const rects = heights.map((h, i) => {
+    const w = h * aspect;
+    return { x: clamp(xs[i] - w / 2, frame.w - w), y: clamp(ys[i] - h / 2, frame.h - h), w, h };
+  });
   const rectAt = (t) => {
     const i = firstIndex(times, t);
     if (i === 0) return rects[0];
     if (i === rects.length) return rects[rects.length - 1];
     const a = rects[i - 1], b = rects[i], f = (t - times[i - 1]) / (times[i] - times[i - 1]);
-    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, w: a.w, h: a.h };
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, w: a.w + (b.w - a.w) * f, h: a.h + (b.h - a.h) * f };
   };
-  return { times, rects, size: { w, h }, rectAt };
+  return { times, rects, rectAt, tight };
+}
+
+// ---------- slow motion ----------
+
+export const SLOW = 0.5;  // playback speed inside a slow stretch
+
+export const slowAt = (slows, t) => slows.find(([a, b]) => t >= a && t < b);
+
+/** A tap on "slow" at t: removes the stretch there, or adds one second around it (joined to any it touches). */
+export function toggleSlow(slows, t, from, to) {
+  const here = slowAt(slows, t);
+  if (here) return slows.filter((s) => s !== here);
+  let a = Math.max(t - 0.5, from), b = Math.min(t + 0.5, to);
+  const apart = slows.filter(([c, d]) => d < a || c > b);
+  for (const [c, d] of slows) if (d >= a && c <= b) { a = Math.min(a, c); b = Math.max(b, d); }
+  return [...apart, [a, b]].sort((p, q) => p[0] - q[0]);
+}
+
+/** Source time ↔ time in the saved video, which starts at `from` and plays the slow stretches at SLOW speed. */
+export function slowMap(slows, from) {
+  const src = [from], out = [0];
+  for (const [a, b] of slows) {
+    const start = out.at(-1) + a - src.at(-1);
+    src.push(a, b);
+    out.push(start, start + (b - a) / SLOW);
+  }
+  const map = (xs, ys, x) => {
+    let i = xs.length - 1;
+    while (i > 0 && x < xs[i]) i--;
+    const slope = i + 1 < xs.length && xs[i + 1] > xs[i] ? (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) : 1;
+    return ys[i] + (x - xs[i]) * slope;
+  };
+  return { out: (t) => map(src, out, t), src: (t) => map(out, src, t) };
+}
+
+/**
+ * Stretches one chunk of sound along with the picture (it drops in pitch, as slow motion does).
+ * channels = Float32Array per channel, start = source seconds, tail = last value of each channel in the previous chunk.
+ */
+export function slowSound(channels, rate, start, map, tail) {
+  const n = channels[0].length, a = Math.round(map.out(start) * rate), b = Math.round(map.out(start + n / rate) * rate);
+  return {
+    at: a / rate,
+    channels: channels.map((c, k) => Float32Array.from({ length: Math.max(b - a, 0) }, (_, j) => {
+      // One value late, so both neighbours are always in this chunk or its tail.
+      const p = (map.src((a + j) / rate) - start) * rate - 1, i = Math.floor(p + 1e-6), f = Math.max(p - i, 0);
+      const v = (m) => (m < 0 ? tail?.[k] ?? 0 : c[Math.min(m, n - 1)]);
+      return v(i) * (1 - f) + v(i + 1) * f;
+    })),
+  };
 }
