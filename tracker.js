@@ -302,8 +302,9 @@ export function cropPath(samples, tracks, frame, aspect, zoom = 1, upClose = fal
     let need;
     if (upClose) {
       // Backs may be cut off here, but both faces stay in: half the gap between them is left over at the sides.
+      // Feet too, but never above the knees.
       const near = people.length > 1 && withinReach(times, people), [a, b] = people;
-      need = times.map((_, i) => (near[i] ? Math.min(Math.max((1.5 * Math.abs(a[i].x + a[i].w / 2 - b[i].x - b[i].w / 2)) / aspect, full / zoom), full) : full));
+      need = times.map((_, i) => (near[i] ? Math.min(Math.max((1.5 * Math.abs(a[i].x + a[i].w / 2 - b[i].x - b[i].w / 2)) / aspect, 0.85 * target[i].h, full / zoom), full) : full));
     } else {
       need = target.map((b) => Math.min(Math.max(1.1 * b.h, (1.1 * b.w) / aspect, full / zoom), full));
       // Widest over the window first, so averaging never cuts someone off. Slower than the pan, or the zoom pumps.

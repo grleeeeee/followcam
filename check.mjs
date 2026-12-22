@@ -100,6 +100,9 @@ assert.ok(cropPath(split, parting, frame, 1, 1.3, true).rects.every((r) => r.h <
 const [deep, deepTwo] = ringside(() => 200);
 assert.ok(cropPath(deep, deepTwo, frame, 9 / 16, 3, true).rects.every((r) => r.w > 299), 'never zooms past the two of them');
 
+const big = [0, 1].map((k) => bout.map(() => ({ x: 700 + 200 * k, y: 100, w: 200, h: 900 })));
+assert.ok(cropPath(bout, big, frame, 1, 3, true).rects.every((r) => r.h > 764 && r.y <= 100), 'filmed close: head to knees at least');
+
 // Both lost: a tap goes to whoever wears that kit.
 const R = who(0, red), B = who(0, blue), picks = [new Map([[0, R]]), new Map([[0, B]])];
 assert.deepEqual([whose(who(5, red), picks), whose(who(5, blue), picks)], [0, 1], 'whose');

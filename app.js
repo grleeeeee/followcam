@@ -1,12 +1,14 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.3.0';  // same number as app.js in index.html: phones keep old files for a while
+import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.3.1';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
 const SAMPLE_FPS = 15;
+// 붙으면 확대, per ratio: about as tight as 거리에 맞춰 gets when they're close. 9:16 has the least room at the sides.
+const CLOSE_UP = { '9:16': 1.3, '4:5': 1.5, '1:1': 1.8, '16:9': 2 };
 const SIZES = { '9:16': [1080, 1920], '4:5': [1080, 1350], '1:1': [1080, 1080], '16:9': [1920, 1080] };
 
 // state: empty → opening → trim → analyzing → ready ⇄ exporting
@@ -295,13 +297,16 @@ $('preview').onclick = () => { S.preview = !S.preview; render(); };
 $('mode').onclick = (e) => {
   const upClose = e.target.dataset.v === 'close';
   if (!e.target.dataset.v || upClose === S.upClose) return;
-  Object.assign(S, { upClose, hint: '', zoom: +($('zoom').value = upClose ? 1.3 : 2) });
+  Object.assign(S, { upClose, hint: '', zoom: +($('zoom').value = upClose ? CLOSE_UP[S.aspect] : 2) });
   rebuild();
 };
 $('zoom').oninput = (e) => { S.zoom = +e.target.value; rebuild(); };
 $('aspect').onclick = (e) => {
   const v = e.target.dataset.v;
-  if (v) { S.aspect = v; rebuild(); }
+  if (!v || v === S.aspect) return;
+  S.aspect = v;
+  if (S.upClose) S.zoom = +($('zoom').value = CLOSE_UP[v]);
+  rebuild();
 };
 seek.oninput = () => { video.pause(); video.currentTime = +seek.value; };
 
