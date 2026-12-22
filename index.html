@@ -11,12 +11,12 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="J&amp;J FollowCam">
+<meta name="apple-mobile-web-app-title" content="FollowCam">
 <meta name="theme-color" content="#0b0b0b">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<title>J&amp;J FollowCam</title>
+<title>FollowCam</title>
 <style>
   :root { color-scheme: dark; --bg: #0b0b0b; --panel: #1c1c1e; --key: #2c2c2e; --dim: #98989f; --go: #30d158; }
   * { box-sizing: border-box; margin: 0; }
@@ -37,7 +37,6 @@
   header { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 4px 16px; }
   h1 { font-size: 17px; font-weight: 700; }
   h1 a { display: flex; align-items: center; gap: 8px; min-height: 44px; color: inherit; text-decoration: none; }
-  h1 img { width: 28px; height: 28px; }
   h1 span { line-height: 1.2; }
   h1 small { display: block; text-align: right; font-size: 11px; font-weight: 400; color: var(--dim); }
   [data-state=empty] h1 small { display: none; }  /* the first page has it at the bottom */
@@ -102,6 +101,10 @@
   dialog img.tall { width: 60%; margin: 0 auto; }
   dialog figcaption { margin-top: 6px; font-size: 13px; color: var(--dim); }
 
+  #gate { display: flex; flex-direction: column; justify-content: center; gap: 12px; height: 100dvh; max-width: 320px; margin: 0 auto; padding: 24px; text-align: center; }
+  #gate input { min-height: 52px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--key); color: inherit; font: inherit; text-align: center; -webkit-user-select: text; user-select: text; }
+  #gate p { min-height: 20px; font-size: 14px; color: #ff6961; }
+
   /* One screen per state */
   [data-state=empty] :is(.welcome), :is([data-state=opening], [data-state=analyzing]) .busy, [data-state=exporting] .busy, [data-state=done] .result { display: flex; }
   [data-state=empty] :is(#video, #ov, header .btn, fieldset),
@@ -120,9 +123,15 @@
 </style>
 </head>
 <body data-state="empty">
-<main>
+<form id="gate" hidden>
+  <h1>FollowCam</h1>
+  <input id="pw" type="password" autocomplete="current-password" autocapitalize="off" placeholder="비밀번호" aria-label="비밀번호" required>
+  <button class="go big">들어가기</button>
+  <p id="gateError" role="alert"></p>
+</form>
+<main hidden>
   <header>
-    <h1><a id="home" href="./"><img id="logo" src="logo.png" alt=""><span>J&amp;J FollowCam<small>by LGR</small></span></a></h1>
+    <h1><a id="home" href="./"><span>FollowCam<small>by LGR</small></span></a></h1>
     <nav>
       <button id="help" aria-label="사용 가이드"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.2 9a2.9 2.9 0 0 1 5.6 1c0 1.9-2.8 2.4-2.8 4M12 17.2v.01"/></svg></button>
       <label class="btn" for="file">다른 영상</label>
@@ -139,7 +148,7 @@
       <p>한 명이든 둘 다든, 탭하면 끝.<br>영상은 폰 밖으로 나가지 않아요.</p>
       <label class="btn go big" for="file">영상 고르기</label>
       <p class="tip">10~30초 추천 · 긴 영상은 고른 뒤 자를 수 있어요</p>
-      <p class="about">v1.1.5 · LGR</p>
+      <p class="about">v1.2.0 · LGR</p>
     </div>
     <div class="busy">
       <b id="pct">0%</b>
@@ -233,8 +242,8 @@
     </li>
     <li>
       <h3>비율과 확대 정하기</h3>
-      <p>릴스나 쇼츠에 올릴 거면 9:16을 고르세요. ‘미리보기’를 누르면 저장될 화면이 그대로 보여요. 9:16은 릴스 버튼에 가리지 않게 로고가 오른쪽 위에 들어가요.</p>
-      <figure><img class="tall" src="guide/preview.jpg" width="540" height="960" loading="lazy" alt="한 사람만 크게 잘린 세로 화면, 오른쪽 위에 J&amp;J 로고"></figure>
+      <p>릴스나 쇼츠에 올릴 거면 9:16을 고르세요. ‘미리보기’를 누르면 저장될 화면이 그대로 보여요.</p>
+      <figure><img class="tall" src="guide/preview.jpg" width="540" height="960" loading="lazy" alt="한 사람만 크게 잘린 세로 화면"></figure>
     </li>
     <li>
       <h3>저장하기</h3>
@@ -248,6 +257,27 @@
     </li>
   </ol>
 </dialog>
-<script type="module" src="app.js?v=1.1.5"></script>
+<script type="module">
+  // ponytail: keeps casual visitors out, nothing more. The page and this repo are public, so anyone who reads the code can
+  // get round it. A real lock needs a server in front (Cloudflare Access, for one).
+  const HASH = 'c6f6c1612fee57563127e444add82024d6296a8dc21cbd81ceda46a04dfc2924';
+  const gate = document.getElementById('gate'), pw = document.getElementById('pw'), error = document.getElementById('gateError');
+  const open = () => { gate.remove(); document.querySelector('main').hidden = false; import('./app.js?v=1.2.0'); };
+  const hash = async (text) => {
+    const enc = new TextEncoder(), key = await crypto.subtle.importKey('raw', enc.encode(text), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('followcam'), iterations: 600000 }, key, 256);
+    return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  };
+  gate.onsubmit = async (e) => {
+    e.preventDefault();
+    error.textContent = '';
+    if (await hash(pw.value) !== HASH) { error.textContent = '비밀번호가 달라요.'; pw.select(); return; }
+    try { localStorage.setItem('followcam-gate', HASH); } catch { /* private mode: asks again next time */ }
+    open();
+  };
+  let known = null;
+  try { known = localStorage.getItem('followcam-gate'); } catch { /* storage blocked */ }
+  if (known === HASH) open(); else gate.hidden = false;
+</script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.1.5';  // same number as app.js in index.html: phones keep old files for a while
+import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.2.0';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
@@ -379,9 +379,7 @@ function drawTimeline() {
 addEventListener('resize', drawTimeline);
 
 /**
- * Draws one cropped output frame: the whole picture, scaled and shifted so the crop fills the canvas, with the logo
- * in the bottom right corner. Reels covers that corner (and the top 14%, and 6% at the sides), so in 9:16 it sits at the
- * upper right, just inside.
+ * Draws one cropped output frame: the whole picture, scaled and shifted so the crop fills the canvas.
  * Not drawImage's source rectangle: Safari ignores it for decoded frames and squashes the full picture in.
  */
 function drawCrop(t, draw) {
@@ -389,9 +387,6 @@ function drawCrop(t, draw) {
   ctx.imageSmoothingQuality = 'high';
   const kx = out.width / r.w, ky = out.height / r.h;
   draw(ctx, -r.x * kx, -r.y * ky, S.frame.w * kx, S.frame.h * ky);
-  const short = Math.min(out.width, out.height), size = short * 0.06, gap = short * 0.04;
-  if (S.aspect === '9:16') ctx.drawImage($('logo'), out.width * 0.94 - size, out.height * 0.15, size, size);
-  else ctx.drawImage($('logo'), out.width - size - gap, out.height - size - gap, size, size);
 }
 
 (function loop() {
