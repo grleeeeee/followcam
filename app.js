@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.1.2';  // same number as app.js in index.html: phones keep old files for a while
+import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.1.3';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
@@ -415,6 +415,7 @@ function drawCrop(t, draw) {
 async function exportVideo() {
   const [w, h] = SIZES[S.aspect];
   const fps = Math.min(S.fps, 60);
+  let first = true;
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
   S.job = await Conversion.init({
     input: S.input, output,
@@ -428,6 +429,9 @@ async function exportVideo() {
       processedWidth: w, processedHeight: h,
       process: (sample) => {
         drawCrop(sample.timestamp + S.from, (ctx, ...a) => sample.draw(ctx, ...a));  // the saved video starts at S.from
+        // Phones show a black box until play is pressed, so the first frame is the cover.
+        if (first) $('resultVideo').poster = out.toDataURL('image/jpeg', 0.8);
+        first = false;
         return out;
       },
     },
@@ -451,6 +455,7 @@ $('save').onclick = async () => {
     $('resultVideo').src = S.result.url;
     $('download').href = S.result.url;
     $('download').download = file.name;
+    $('share').textContent = SHARE;
   } catch (e) {
     if (S.job?.state !== 'canceled') { console.error(e); S.error = `저장하지 못했어요. ${e.message}`; }
   }
@@ -460,10 +465,13 @@ $('save').onclick = async () => {
 };
 $('cancel').onclick = () => S.job?.cancel();
 
+// The phone's share sheet does the copying and tells a page nothing but "done" or "closed", so no percentage here.
+const SHARE = $('share').textContent;
 $('share').onclick = async () => {
-  const { file } = S.result;
+  const { file } = S.result, say = (text) => { if (S.result?.file === file) $('share').textContent = text; };
   if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); } catch { /* user closed the sheet */ }
+    say('저장 창 여는 중…');
+    try { await navigator.share({ files: [file] }); say('다 됐어요 ✓'); } catch { say(SHARE); /* user closed the sheet */ }
   } else {
     $('download').click();
   }
