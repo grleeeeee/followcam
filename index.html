@@ -148,7 +148,7 @@
       <p>한 명이든 둘 다든, 탭하면 끝.<br>영상은 폰 밖으로 나가지 않아요.</p>
       <label class="btn go big" for="file">영상 고르기</label>
       <p class="tip">10~30초 추천 · 긴 영상은 고른 뒤 자를 수 있어요</p>
-      <p class="about">v1.4.0 · LGR</p>
+      <p class="about">v1.4.1 · LGR</p>
     </div>
     <div class="busy">
       <b id="pct">0%</b>
@@ -268,7 +268,7 @@
   // get round it. A real lock needs a server in front (Cloudflare Access, for one).
   const HASH = 'c6f6c1612fee57563127e444add82024d6296a8dc21cbd81ceda46a04dfc2924';
   const gate = document.getElementById('gate'), pw = document.getElementById('pw'), error = document.getElementById('gateError');
-  const open = () => { gate.remove(); document.querySelector('main').hidden = false; import('./app.js?v=1.4.0'); };
+  const open = () => { gate.remove(); document.querySelector('main').hidden = false; import('./app.js?v=1.4.1'); };
   const hash = async (text) => {
     const enc = new TextEncoder(), key = await crypto.subtle.importKey('raw', enc.encode(text), 'PBKDF2', false, ['deriveBits']);
     const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('followcam'), iterations: 600000 }, key, 256);

@@ -1,6 +1,6 @@
 // Self-check for tracker.js. Run: node check.mjs
 import assert from 'node:assert/strict';
-import { track, trackBoth, cropPath, personAt, nearest, signature, colourGap, middle, merge, doubts, whose, repick, ASPECTS } from './tracker.js';
+import { track, trackBoth, cropPath, personAt, nearest, signature, colourGap, middle, merge, doubts, whose, repick, bystanders, ASPECTS } from './tracker.js';
 
 // A walks right, B (bigger) walks left, they cross; A goes undetected at frame 30.
 const samples = [];
@@ -123,6 +123,15 @@ assert.equal(doubts(ring, n, pickN, m).length, 0, 'hidden is not lost');
 // "Not that one" at 30, where N had been put on the spectator at 25: it counts from there, the earlier part stays.
 const wrong = new Map([...pickN, [25, idle], [30, { not: ring[30].people[2] }]]), after = trackBoth(ring, [pickM, wrong])[1];
 assert.ok(after[10].x === 290 && after[27].x === 1500 && after[30].x === 270 && after[35].x === 465, 'let go from here on');
+
+// Same kit, but the spectator is as tall as the boxers and N vanishes right in front of them: the camera must not go
+// there. N then rests on one spot for 8 s, which must not turn N into a spectator.
+const nAt = (i) => (i < 60 ? 900 + 5 * i : i < 80 ? null : 1100), fan = who(1290, red);
+const corner = Array.from({ length: 200 }, (_, i) => ({ t: i / 15, people: [who(i < 60 ? 700 + 5 * i : i < 80 ? 1000 : 1000 - 5 * (i - 80), red), nAt(i) && who(nAt(i), red), fan].filter(Boolean) }));
+const cornerN = trackBoth(corner, [0, 1].map((k) => new Map([[0, corner[0].people[k]]])))[1];
+assert.ok(bystanders(corner).has(fan) && !cornerN.includes(fan), 'never jumps to a spectator');
+assert.ok(cornerN.slice(85).every((b) => b?.x === 1100), 'someone resting is still followed');
+assert.ok(track(corner, new Map([[0, fan]])).every((b) => b === fan), 'a spectator who is tapped is followed');
 
 // Doubts: two people of the same height cross around sample 35; a tap just past it settles that.
 const cross = samples.map(({ t }, i) => ({ t, people: [100 + i * 10, 800 - i * 10].map((x) => ({ x, y: 100, w: 100, h: 300 })) }));

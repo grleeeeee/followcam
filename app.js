@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.4.0';  // same number as app.js in index.html: phones keep old files for a while
+import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.4.1';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');

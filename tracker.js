@@ -107,10 +107,36 @@ const BESIDE = 1.2;
 /** Sideways overlap of two boxes, as a share of the narrower one. */
 const overlap = (a, b) => (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) / Math.min(a.w, b.w);
 
+const seen = new WeakMap();
+/**
+ * People who stay on one spot of the picture for seconds, as someone watching from outside the ring does and a boxer
+ * does not. Set of boxes, worked out once per video.
+ * ponytail: only where the camera holds still; with a moving one nobody counts and a spectator can still be mistaken.
+ */
+export function bystanders(samples) {
+  if (seen.has(samples)) return seen.get(samples);
+  const found = new Set(), times = samples.map((s) => s.t), there = (s, p, d) => s.people.some((q) => cost(q, p) < d);
+  const around = times.map((t) => samples.slice(firstIndex(times, t - 3), firstIndex(times, t + 3)));
+  samples.forEach((s, i) => {
+    if (around[i].at(-1).t - around[i][0].t < 2.9) return;  // too short to tell
+    for (const p of s.people) if (around[i].filter((q) => there(q, p, 0.15)).length >= 0.8 * around[i].length) found.add(p);
+  });
+  const sure = samples.map((s) => ({ people: s.people.filter((p) => found.has(p)) }));
+  // The same person in the frames nearby where the box wobbled or the video ends.
+  samples.forEach((s, i) => {
+    const near = sure.slice(firstIndex(times, s.t - 3), firstIndex(times, s.t + 3));
+    for (const p of s.people) if (near.some((q) => there(q, p, 0.25))) found.add(p);
+  });
+  seen.set(samples, found);
+  return found;
+}
+
 // ponytail: position + kit colour. Two people in the same colours can still swap in a clinch; the user re-taps.
 // Upgrade path: a person re-identification model.
+// strangers = bystanders seen at the start, apart from whoever is followed.
 // start = where they are, or {not: box}: "not that one", so they must be hidden by the other person.
-function follow(samples, start, kit, indices, out, other) {
+function follow(samples, start, kit, indices, out, other, strangers) {
+  const still = bystanders(samples);
   let last = start.not ? null : start, missed = 0, hidden = !last, ban = start.not;
   for (const i of indices) {
     const beside = other?.[i];
@@ -120,7 +146,8 @@ function follow(samples, start, kit, indices, out, other) {
     // ~0.35 box-heights per frame at 15 fps is already a fast lunge; look wider the longer they've been lost.
     const gate = hidden ? BESIDE : Math.min(0.35 + 0.25 * missed, 2.5);
     let best = null, bestScore = Infinity;
-    let people = samples[i].people.filter((p) => p !== beside);  // someone else is already on that box
+    // Not a box someone else is already on, nor a bystander who stood there while ours was somewhere else.
+    let people = samples[i].people.filter((p) => p !== beside && !(still.has(p) && strangers.some((q) => cost(q, p) < 0.25)));
     if (ban) {  // whoever the user let go stays let go
       const still = people.filter((p) => cost(p, ban) < 0.25).sort((p, q) => cost(p, ban) - cost(q, ban))[0];
       if (still) { ban = still; people = people.filter((p) => p !== still); }
@@ -143,7 +170,10 @@ function follow(samples, start, kit, indices, out, other) {
       if (sure && a.p.h > 0.6 * last.h && (best ? colourGap(best.c, kit) - a.gap > CLEARLY : missed >= 3)) best = a.p;
     }
     out[i] = best;
-    if (best) hidden = false;
+    if (best) {
+      hidden = false;
+      strangers = [...strangers, ...samples[i].people.filter((p) => p !== best && p !== beside && still.has(p))].slice(-20);
+    }
     // Two people in a clinch come out as one box wider than tall. Keep the camera on it, but don't move our idea of
     // where ours is: once they separate, look from where they were alone.
     if (best && best.w <= best.h) { last = best; missed = 0; }
@@ -164,7 +194,8 @@ export function track(samples, keyframes, other) {
   const keys = [...keyframes.keys()].sort((a, b) => a - b), at = (k) => keyframes.get(k);
   // A hand-placed pin has no colours of its own, so it borrows them from another tap.
   const known = keys.map((k) => at(k).c).find(Boolean);
-  const run = (k, indices) => follow(samples, at(k), at(k).c || known, indices, out, other);
+  const run = (k, indices) => follow(samples, at(k), at(k).c || known, indices, out, other,
+    samples[k].people.filter((p) => p !== at(k) && p !== other?.[k] && bystanders(samples).has(p)));
   keys.forEach((k, n) => {
     const next = keys[n + 1], between = range(k + 1, next ?? samples.length);
     if (at(k).not && next !== undefined && !at(next).not) run(next, between.reverse());
