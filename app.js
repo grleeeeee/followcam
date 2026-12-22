@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.3.2';  // same number as app.js in index.html: phones keep old files for a while
+import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.4.0';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
@@ -183,9 +183,12 @@ function rebuild() {
   render();
 }
 
-function remember() {
+const nobody = () => ({ picks: [new Map(), new Map()], sure: [new Map(), new Map()] });
+
+/** view: this step changes the zoom too, so undo puts it back. */
+function remember(view = false) {
   const copy = (maps) => maps.map((m) => new Map(m));
-  S.history.push({ both: S.both, zoom: S.zoom, upClose: S.upClose, picks: copy(S.picks), sure: copy(S.sure) });
+  S.history.push({ view, both: S.both, zoom: S.zoom, upClose: S.upClose, picks: copy(S.picks), sure: copy(S.sure) });
 }
 
 function dropResult() {
@@ -259,18 +262,25 @@ const toggle = () => {
 };
 $('play').onclick = toggle;
 $('undo').onclick = () => {
-  const { both, zoom, upClose, picks, sure } = S.history.pop();
-  if (both !== S.both) Object.assign(S, { upClose, zoom: +($('zoom').value = zoom) });
+  const { view, both, zoom, upClose, picks, sure } = S.history.pop();
+  if (view) Object.assign(S, { upClose, zoom: +($('zoom').value = zoom) });
   Object.assign(S, { hint: '', both, picks, sure });
+  rebuild();
+};
+// Back to right after 사람 찾기: the people found stay, every choice goes. Undo brings it all back.
+$('reset').onclick = () => {
+  video.pause();
+  remember(true);
+  Object.assign(S, nobody(), { both: false, upClose: false, hint: '', at: -1, zoom: +($('zoom').value = 1) });
   rebuild();
 };
 $('who').onclick = (e) => {
   const both = e.target.dataset.v === '2';
   if (!e.target.dataset.v || both === S.both) return;
-  remember();
+  remember(true);
   // Two people: let the camera tighten when they're close. One: start from the widest crop.
   Object.assign(S, { both, upClose: false, hint: '', zoom: +($('zoom').value = both ? 2 : 1) });
-  if (!both && S.picks.every((m) => m.size)) Object.assign(S, { picks: [new Map(), new Map()], sure: [new Map(), new Map()] });  // which of the two? ask
+  if (!both && S.picks.every((m) => m.size)) Object.assign(S, nobody());  // which of the two? ask
   else if (!both && !S.picks[0].size) { S.picks.reverse(); S.sure.reverse(); }  // keep whoever is still followed
   rebuild();
 };
@@ -494,6 +504,7 @@ function render() {
   out.hidden = !(S.path && (S.preview || S.state === 'exporting'));
   $('controls').disabled = S.state !== 'ready' && S.state !== 'trim';
   $('undo').disabled = !S.history.length;
+  $('reset').disabled = !S.both && !S.picks[0].size;
   $('preview').disabled = $('save').disabled = $('zoom').disabled = !S.path;
   $('preview').setAttribute('aria-pressed', S.preview);
   for (const b of $('aspect').children) b.setAttribute('aria-pressed', b.dataset.v === S.aspect);
