@@ -1,6 +1,6 @@
 {
-  "name": "FollowCam",
-  "short_name": "FollowCam",
+  "name": "J&J FollowCam",
+  "short_name": "J&J FollowCam",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0b0b0b",

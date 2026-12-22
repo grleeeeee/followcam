@@ -26,6 +26,12 @@ async function awake(work) {
   try { return await work(); } finally { lock?.release(); }
 }
 
+// Home is a plain link: reloading the page also stops any running work and frees its memory.
+$('home').onclick = (e) => {
+  if (S.state !== 'empty' && !confirm('처음으로 돌아갈까요? 저장하지 않은 작업은 사라져요.')) e.preventDefault();
+};
+$('help').onclick = () => { video.pause(); $('guide').showModal(); };
+
 // ---------- load + analyze ----------
 
 $('file').addEventListener('change', (e) => {
@@ -245,7 +251,8 @@ function drawTimeline() {
 addEventListener('resize', drawTimeline);
 
 /**
- * Draws one cropped output frame: the whole picture, scaled and shifted so the crop fills the canvas.
+ * Draws one cropped output frame: the whole picture, scaled and shifted so the crop fills the canvas, with the logo
+ * in the bottom right corner.
  * Not drawImage's source rectangle: Safari ignores it for decoded frames and squashes the full picture in.
  */
 function drawCrop(t, draw) {
@@ -253,6 +260,8 @@ function drawCrop(t, draw) {
   ctx.imageSmoothingQuality = 'high';
   const kx = out.width / r.w, ky = out.height / r.h;
   draw(ctx, -r.x * kx, -r.y * ky, S.frame.w * kx, S.frame.h * ky);
+  const size = Math.min(out.width, out.height) * 0.12, gap = size / 3;
+  ctx.drawImage($('logo'), out.width - size - gap, out.height - size - gap, size, size);
 }
 
 (function loop() {
