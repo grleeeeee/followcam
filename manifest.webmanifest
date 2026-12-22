@@ -1,0 +1,9 @@
+{
+  "name": "FollowCam",
+  "short_name": "FollowCam",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b0b0b",
+  "theme_color": "#0b0b0b",
+  "icons": [{ "src": "icon.png", "sizes": "180x180", "type": "image/png" }]
+}
