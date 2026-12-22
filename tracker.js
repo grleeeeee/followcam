@@ -266,14 +266,31 @@ function smooth(times, values, win) {
   });
 }
 
+/** Per sample: are the two within reach of each other? Distance is measured in body heights, so it works at any size. */
+function withinReach(times, [a, b]) {
+  const gap = smooth(times, a.map((p, i) => Math.abs(p.x + p.w / 2 - b[i].x - b[i].w / 2) / ((p.h + b[i].h) / 2)), 0.3);
+  let on = false;
+  // ponytail: thresholds tuned by eye on sparring clips; two limits so it doesn't flicker around one.
+  const near = gap.map((g) => (on = g < (on ? 0.9 : 0.75)));
+  // Skip a quick step back first, then a quick brush past.
+  for (const [state, least] of [[false, 1], [true, 0.7]]) {
+    for (let from = 0, to; from < near.length; from = to) {
+      for (to = from; to < near.length && near[to] === near[from]; to++);
+      if (near[from] === state && from && to < near.length && times[to] - times[from] < least) near.fill(!state, from, to);
+    }
+  }
+  return near;
+}
+
 /**
  * Smooth crop window over time. tracks = one or two lists of boxes. One person: they stay centred and zoom >= 1
  * tightens the crop. Two: both stay in view, and the crop widens and tightens with them, up to zoom.
+ * upClose (two people): widest while they're apart, zoomed in by zoom while they're within reach.
  * smoothing = averaging window (± seconds, applied twice so the camera eases in and out):
  * bigger = calmer camera, looser on fast moves.
  * Returns {times, rects, rectAt(t), tight}; tight = share of the time two people don't fit side by side.
  */
-export function cropPath(samples, tracks, frame, aspect, zoom = 1, smoothing = 0.35) {
+export function cropPath(samples, tracks, frame, aspect, zoom = 1, upClose = false, smoothing = 0.35) {
   const full = Math.min(frame.h, frame.w / aspect);  // the tallest crop that fits the frame
   const times = samples.length ? samples.map((s) => s.t) : [0];
   const people = tracks.map((boxes) => fill(times, boxes)).filter(Boolean);
@@ -282,10 +299,17 @@ export function cropPath(samples, tracks, frame, aspect, zoom = 1, smoothing = 0
   if (tracks.length > 1) {
     // One box for the two of them: whoever is behind sticks out a little.
     if (samples.length) target.forEach((b, i) => { if (tracks[0][i] && tracks[0][i] === tracks[1][i]) { b.x -= 0.2 * b.h; b.w += 0.4 * b.h; } });
-    const need = target.map((b) => Math.min(Math.max(1.1 * b.h, (1.1 * b.w) / aspect, full / zoom), full));
-    // Widest over the window first, so averaging never cuts someone off. Slower than the pan, or the zoom pumps.
-    const widest = times.map((t) => Math.max(...need.slice(firstIndex(times, t - 1), firstIndex(times, t + 1 + 1e-9))));
-    heights = smooth(times, smooth(times, widest, 0.5), 0.5);
+    let need;
+    if (upClose) {
+      // Backs may be cut off here, but both faces stay in: half the gap between them is left over at the sides.
+      const near = people.length > 1 && withinReach(times, people), [a, b] = people;
+      need = times.map((_, i) => (near[i] ? Math.min(Math.max((1.5 * Math.abs(a[i].x + a[i].w / 2 - b[i].x - b[i].w / 2)) / aspect, full / zoom), full) : full));
+    } else {
+      need = target.map((b) => Math.min(Math.max(1.1 * b.h, (1.1 * b.w) / aspect, full / zoom), full));
+      // Widest over the window first, so averaging never cuts someone off. Slower than the pan, or the zoom pumps.
+      need = times.map((t) => Math.max(...need.slice(firstIndex(times, t - 1), firstIndex(times, t + 1 + 1e-9))));
+    }
+    heights = smooth(times, smooth(times, need, 0.5), 0.5);
     tight = target.filter((b) => b.w > full * aspect).length / times.length;
   }
   const pan = (values) => smooth(times, smooth(times, values, smoothing), smoothing);

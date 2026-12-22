@@ -88,6 +88,18 @@ pair.rects.forEach((r, i) => {
 assert.ok(pair.rects[35].h < pair.rects[0].h && pair.tight === 0, 'tightens when they meet');
 assert.ok(cropPath(samples, [boxes, boxesB], { w: 1920, h: 400 }, 9 / 16, 3).tight > 0.5, 'says when they do not fit');
 
+// Up-close mode: wide while apart, zoomed while within reach; a quick brush past changes nothing.
+const ringside = (gapAt) => { const s = Array.from({ length: 150 }, (_, i) => ({ t: i / 15, people: [] })), at = (x) => ({ x, y: 300, w: 100, h: 300 }); return [s, [s.map((_, i) => at(900 - gapAt(i) / 2)), s.map((_, i) => at(900 + gapAt(i) / 2))]]; };
+const [bout, two2] = ringside((i) => (i >= 50 && i < 100 ? 150 : 500)), shot = cropPath(bout, two2, frame, 9 / 16, 1.3, true);
+assert.ok(shot.rects[10].h === 1080 && shot.rects[140].h === 1080 && Math.abs(shot.rects[75].h - 1080 / 1.3) < 1, 'wide apart, zoomed up close');
+assert.ok(shot.rects.every((r, i) => !i || Math.abs(r.h - shot.rects[i - 1].h) < 25), 'eases in and out');
+const [pass, passing] = ringside((i) => (i >= 70 && i < 79 ? 0 : 500));
+assert.ok(cropPath(pass, passing, frame, 9 / 16, 1.3, true).rects.every((r) => r.h === 1080), 'ignores a quick brush past');
+const [split, parting] = ringside((i) => (i >= 72 && i < 78 ? 400 : 150));
+assert.ok(cropPath(split, parting, frame, 1, 1.3, true).rects.every((r) => r.h < 900), 'stays in through a quick step back');
+const [deep, deepTwo] = ringside(() => 200);
+assert.ok(cropPath(deep, deepTwo, frame, 9 / 16, 3, true).rects.every((r) => r.w > 299), 'never zooms past the two of them');
+
 // Both lost: a tap goes to whoever wears that kit.
 const R = who(0, red), B = who(0, blue), picks = [new Map([[0, R]]), new Map([[0, B]])];
 assert.deepEqual([whose(who(5, red), picks), whose(who(5, blue), picks)], [0, 1], 'whose');

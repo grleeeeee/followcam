@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.2.0';  // same number as app.js in index.html: phones keep old files for a while
+import { ASPECTS, track, trackBoth, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.3.0';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
@@ -22,7 +22,7 @@ const S = window.fc = {
   history: [],            // picks before each change, for undo
   tracks: [], path: null, // per person: box per sample; crop window over time
   doubts: [],             // stretches worth a second look
-  aspect: '9:16', zoom: 1, preview: false, result: null, job: null,
+  aspect: '9:16', zoom: 1, upClose: false, preview: false, result: null, job: null,
 };
 
 // Phones stop decoding when the screen sleeps, so hold it awake during long work.
@@ -54,7 +54,7 @@ async function load(file) {
   Object.assign(S, {
     state: 'opening', progress: 0, error: '', hint: '', url: URL.createObjectURL(file), name: file.name.replace(/\.[^.]*$/, ''),
     samples: [], times: [], both: false, picks: [new Map(), new Map()], sure: [new Map(), new Map()], at: -1, history: [], tracks: [], path: null, doubts: [],
-    preview: false, zoom: 1, input: new Input({ source: new BlobSource(file), formats: ALL_FORMATS }), track: null,
+    preview: false, zoom: 1, upClose: false, input: new Input({ source: new BlobSource(file), formats: ALL_FORMATS }), track: null,
   });
   $('zoom').value = 1;
   render();
@@ -172,7 +172,7 @@ function rebuild() {
     Object.assign(S, { tracks: [], path: null, doubts: [], preview: false });
   } else {
     S.tracks = S.both ? trackBoth(S.samples, keys) : [track(S.samples, keys[0])];
-    S.path = cropPath(S.samples, S.tracks, S.frame, ASPECTS[S.aspect], S.zoom);
+    S.path = cropPath(S.samples, S.tracks, S.frame, ASPECTS[S.aspect], S.zoom, S.upClose);
     S.doubts = S.tracks.flatMap((boxes, k) => doubts(S.samples, boxes, keys[k], S.tracks[1 - k], S.sure[k]).map((d) => ({ ...d, k }))).sort((p, q) => p.from - q.from);
   }
   const [w, h] = SIZES[S.aspect];
@@ -183,7 +183,7 @@ function rebuild() {
 
 function remember() {
   const copy = (maps) => maps.map((m) => new Map(m));
-  S.history.push({ both: S.both, zoom: S.zoom, picks: copy(S.picks), sure: copy(S.sure) });
+  S.history.push({ both: S.both, zoom: S.zoom, upClose: S.upClose, picks: copy(S.picks), sure: copy(S.sure) });
 }
 
 function dropResult() {
@@ -257,8 +257,8 @@ const toggle = () => {
 };
 $('play').onclick = toggle;
 $('undo').onclick = () => {
-  const { both, zoom, picks, sure } = S.history.pop();
-  if (both !== S.both) S.zoom = +($('zoom').value = zoom);
+  const { both, zoom, upClose, picks, sure } = S.history.pop();
+  if (both !== S.both) Object.assign(S, { upClose, zoom: +($('zoom').value = zoom) });
   Object.assign(S, { hint: '', both, picks, sure });
   rebuild();
 };
@@ -267,7 +267,7 @@ $('who').onclick = (e) => {
   if (!e.target.dataset.v || both === S.both) return;
   remember();
   // Two people: let the camera tighten when they're close. One: start from the widest crop.
-  Object.assign(S, { both, hint: '', zoom: +($('zoom').value = both ? 2 : 1) });
+  Object.assign(S, { both, upClose: false, hint: '', zoom: +($('zoom').value = both ? 2 : 1) });
   if (!both && !S.picks[0].size) { S.picks.reverse(); S.sure.reverse(); }  // keep whoever is still followed
   rebuild();
 };
@@ -292,6 +292,12 @@ $('next').onclick = () => {
   render();
 };
 $('preview').onclick = () => { S.preview = !S.preview; render(); };
+$('mode').onclick = (e) => {
+  const upClose = e.target.dataset.v === 'close';
+  if (!e.target.dataset.v || upClose === S.upClose) return;
+  Object.assign(S, { upClose, hint: '', zoom: +($('zoom').value = upClose ? 1.3 : 2) });
+  rebuild();
+};
 $('zoom').oninput = (e) => { S.zoom = +e.target.value; rebuild(); };
 $('aspect').onclick = (e) => {
   const v = e.target.dataset.v;
@@ -486,6 +492,8 @@ function render() {
   $('preview').setAttribute('aria-pressed', S.preview);
   for (const b of $('aspect').children) b.setAttribute('aria-pressed', b.dataset.v === S.aspect);
   for (const b of $('who').children) b.setAttribute('aria-pressed', (b.dataset.v === '2') === S.both);
+  $('modeRow').hidden = !S.both;
+  for (const b of $('mode').children) b.setAttribute('aria-pressed', (b.dataset.v === 'close') === S.upClose);
   $('next').disabled = !S.doubts.length;
   [seek.min, seek.max] = span();
 
