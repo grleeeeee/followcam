@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
-import { ALL_FORMATS, AudioSample, BlobSource, BufferTarget, canEncodeAudio, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality, VideoSample } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, SLOW, track, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, slowAt, toggleSlow, slowMap, slowSound } from './tracker.js?v=1.1.0';  // same number as app.js in index.html: phones keep old files for a while
+import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
+import { ASPECTS, track, cropPath, personAt, nearest, signature, middle, merge, doubts, whose, repick } from './tracker.js?v=1.1.1';  // same number as app.js in index.html: phones keep old files for a while
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
@@ -17,10 +17,10 @@ const S = window.fc = {
   from: 0, to: 0,         // the part of the video to use
   both: false,            // follow two people
   picks: [new Map(), new Map()],  // per person: sample index → box the user tapped
+  freed: [null, null],    // per person: the box they were let go at, until someone else is tapped
   history: [],            // picks before each change, for undo
   tracks: [], path: null, // per person: box per sample; crop window over time
   doubts: [],             // stretches worth a second look
-  slows: [],              // [from, to] in source seconds
   aspect: '9:16', zoom: 1, preview: false, result: null, job: null,
 };
 
@@ -52,7 +52,7 @@ async function load(file) {
   S.input?.dispose();
   Object.assign(S, {
     state: 'opening', progress: 0, error: '', hint: '', url: URL.createObjectURL(file), name: file.name.replace(/\.[^.]*$/, ''),
-    samples: [], times: [], both: false, picks: [new Map(), new Map()], history: [], tracks: [], path: null, doubts: [], slows: [],
+    samples: [], times: [], both: false, picks: [new Map(), new Map()], freed: [null, null], history: [], tracks: [], path: null, doubts: [],
     preview: false, zoom: 1, input: new Input({ source: new BlobSource(file), formats: ALL_FORMATS }), track: null,
   });
   $('zoom').value = 1;
@@ -161,16 +161,19 @@ async function analyze() {
 
 // ---------- picking + tracking ----------
 
+/** The taps that count for person k: none while they're let go. */
+const live = (k) => (S.freed[k] ? new Map() : S.picks[k]);
+
 function rebuild() {
   dropResult();
-  const [a, b] = S.picks;
-  if (!a.size) {
+  const keys = [live(0), live(1)];
+  if (!keys[0].size && !keys[1].size) {
     Object.assign(S, { tracks: [], path: null, doubts: [], preview: false });
   } else {
-    const first = track(S.samples, a);
-    S.tracks = S.both ? [first, track(S.samples, b, first)] : [first];
+    const first = track(S.samples, keys[0]);
+    S.tracks = S.both ? [first, track(S.samples, keys[1], first)] : [first];
     S.path = cropPath(S.samples, S.tracks, S.frame, ASPECTS[S.aspect], S.zoom);
-    S.doubts = S.tracks.flatMap((boxes, k) => doubts(S.samples, boxes, S.picks[k], S.tracks[1 - k])).sort((p, q) => p.from - q.from);
+    S.doubts = S.tracks.flatMap((boxes, k) => doubts(S.samples, boxes, keys[k], S.tracks[1 - k])).sort((p, q) => p.from - q.from);
   }
   const [w, h] = SIZES[S.aspect];
   if (out.width !== w || out.height !== h) { out.width = w; out.height = h; }
@@ -179,7 +182,7 @@ function rebuild() {
 }
 
 function remember() {
-  S.history.push({ both: S.both, zoom: S.zoom, picks: S.picks.map((keys) => new Map(keys)) });
+  S.history.push({ both: S.both, zoom: S.zoom, picks: S.picks.map((keys) => new Map(keys)), freed: [...S.freed] });
 }
 
 function dropResult() {
@@ -194,7 +197,10 @@ ov.addEventListener('click', (e) => {
   const p = { x: (e.offsetX - ox) / s, y: (e.offsetY - oy) / s };
   if (p.x < 0 || p.y < 0 || p.x > S.frame.w || p.y > S.frame.h) return;
   const i = nearest(S.times, video.currentTime);
-  let box = personAt(p, S.samples[i].people);
+  const held = S.both ? S.tracks.map((boxes) => boxes[i]).filter(Boolean) : [];
+  const anyone = [...new Set([...S.samples[i].people, ...held])];
+  // Both in place: a tap can only let one go, so a green box wins even behind a bigger yellow one.
+  let box = (held.length === 2 && personAt(p, held)) || personAt(p, anyone);
   S.hint = '';
   if (!box) {
     // Nobody detected here. Mid-correction, pin the camera to the tap using the person's last known size.
@@ -207,16 +213,28 @@ ov.addEventListener('click', (e) => {
     S.hint = '사람이 안 잡힌 장면이라 탭한 자리로 맞췄어요.';
   }
   let k = 0;
-  if (S.both && S.picks[0].size) {
-    k = S.tracks.findIndex((boxes) => boxes[i] === box);  // already followed: a tap confirms them
-    if (!S.picks[1].size) {
-      if (k === 0) { S.hint = '이미 고른 사람이에요. 같이 담을 다른 사람을 탭하세요.'; return render(); }
-      k = 1;
-    } else if (k < 0) {
-      k = whose(box, S.picks, S.tracks, i);
+  if (S.both) {
+    k = S.freed.indexOf(box);  // let go, then tapped again: it was them after all
+    const on = k < 0 ? S.tracks.findIndex((boxes) => boxes[i] === box) : -1;
+    if (on >= 0) {
+      remember();
+      S.freed[on] = box;
+      S.hint = '해제했어요. 대신 따라갈 사람을 탭하세요.';
+      return rebuild();
+    }
+    if (k < 0) k = [0, 1].findIndex((n) => !live(n).size);
+    if (k < 0) {
+      const lost = [0, 1].filter((n) => !S.tracks[n][i]);
+      if (!lost.length) {  // guessing whom to swap out went wrong too often
+        S.hint = '이미 두 명이에요. 뺄 사람의 초록 박스를 먼저 탭해서 해제하세요.';
+        return render();
+      }
+      k = lost.length === 1 ? lost[0] : whose(box, S.picks);
     }
   }
   remember();
+  if (S.freed[k]) S.picks[k] = repick(S.picks[k], S.freed[k], box);
+  S.freed[k] = null;
   S.picks[k].set(i, box);
   rebuild();
 });
@@ -232,9 +250,9 @@ const toggle = () => {
 };
 $('play').onclick = toggle;
 $('undo').onclick = () => {
-  const { both, zoom, picks } = S.history.pop();
+  const { both, zoom, picks, freed } = S.history.pop();
   if (both !== S.both) S.zoom = +($('zoom').value = zoom);
-  Object.assign(S, { hint: '', both, picks });
+  Object.assign(S, { hint: '', both, picks, freed });
   rebuild();
 };
 $('who').onclick = (e) => {
@@ -243,15 +261,11 @@ $('who').onclick = (e) => {
   remember();
   // Two people: let the camera tighten when they're close. One: start from the widest crop.
   Object.assign(S, { both, hint: '', zoom: +($('zoom').value = both ? 2 : 1) });
-  if (!both) S.picks[1] = new Map();
+  if (!both) {  // keep whoever is still followed
+    S.picks = [live(0).size ? live(0) : live(1), new Map()];
+    S.freed = [null, null];
+  }
   rebuild();
-};
-$('slow').onclick = () => {
-  dropResult();
-  S.hint = '';
-  S.slows = toggleSlow(S.slows, Math.min(video.currentTime, S.to - 0.01), S.from, S.to);
-  drawTimeline();
-  render();
 };
 // The first doubtful spot past the playhead, else the first of all.
 $('next').onclick = () => {
@@ -259,7 +273,7 @@ $('next').onclick = () => {
   const at = (d) => S.times[d.look];
   const spots = [...S.doubts].sort((a, b) => a.look - b.look);
   video.currentTime = at(spots.find((d) => at(d) > video.currentTime + 0.05) || spots[0]);
-  S.hint = S.both ? '두 사람이 다 초록 박스인지 보세요. 아니면 빠진 사람을 탭하세요.' : '초록 박스가 맞는 사람인지 보고, 맞는 사람을 탭하세요. 그러면 표시가 없어져요.';
+  S.hint = S.both ? '초록 박스 둘이 맞는 사람인지 보세요. 잘못 잡힌 박스는 탭하면 해제돼요.' : '초록 박스가 맞는 사람인지 보고, 맞는 사람을 탭하세요. 그러면 표시가 없어져요.';
   render();
 };
 $('preview').onclick = () => { S.preview = !S.preview; render(); };
@@ -326,7 +340,7 @@ function drawOverlay(t) {
 }
 
 // Under the scrubber. Trimming: the chosen part. After: green where they're tracked, red where someone is lost, thick
-// orange where it's worth a look, a dot per tap, and a blue line below for slow motion.
+// orange where it's worth a look, and a dot per tap.
 function drawTimeline() {
   const { ctx, w } = sized($('map')), [from, to] = span(), mid = 6;
   const X = (t) => ((t - from) / (to - from)) * w;
@@ -336,13 +350,12 @@ function drawTimeline() {
     bar(S.from, S.to, '#30d158', mid - 4, 8);
     return;
   }
-  for (const [a, b] of S.slows) bar(a, b, '#0a84ff', 13, 3);
   if (!S.path) return;
-  const chosen = S.tracks.filter((_, k) => S.picks[k].size), end = (i) => S.times[i + 1] ?? to;
+  const chosen = S.tracks.filter((_, k) => live(k).size), end = (i) => S.times[i + 1] ?? to;
   S.times.forEach((t, i) => bar(t, end(i) + 0.01, chosen.every((boxes) => boxes[i]) ? '#30d158' : '#ff453a', mid - 2, 4));
   for (const d of S.doubts) bar(S.times[d.from], Math.max(end(d.to), S.times[d.from] + (to - from) / 60), '#ff9f0a', mid - 4, 8);
   ctx.fillStyle = '#fff';
-  for (const i of S.picks.flatMap((keys) => [...keys.keys()])) {
+  for (const i of [0, 1].flatMap((k) => [...live(k).keys()])) {
     ctx.beginPath();
     ctx.arc(Math.min(Math.max(X(S.times[i]), 5), w - 5), mid, 5, 0, 7);
     ctx.fill();
@@ -371,12 +384,9 @@ function drawCrop(t, draw) {
   if (S.state !== 'ready' && S.state !== 'trim') return;
   const [from, to] = span();
   if (!video.paused && video.currentTime >= to) { video.pause(); video.currentTime = to; }
-  const t = Math.min(Math.max(video.currentTime, from), to), slow = !!slowAt(S.slows, t);
+  const t = Math.min(Math.max(video.currentTime, from), to);
   drawOverlay(t);
   if (S.path && S.preview) drawCrop(t, (ctx, ...a) => ctx.drawImage(video, ...a));
-  const speed = slow ? SLOW : 1;
-  if (video.playbackRate !== speed) video.playbackRate = speed;
-  if (($('slow').getAttribute('aria-pressed') === 'true') !== slow) $('slow').setAttribute('aria-pressed', slow);
   seek.value = t;
   $('time').textContent = `${clock(t - from)} / ${clock(to - from)}`;
   $('play').classList.toggle('playing', !video.paused);
@@ -384,14 +394,12 @@ function drawCrop(t, draw) {
 
 // ---------- export ----------
 
-// Re-encodes every source frame through the crop: original frame rate and sound, nothing dropped. Slow stretches keep
-// the source's frames and show them for longer.
+// Re-encodes every source frame through the crop: original frame rate and sound, nothing dropped.
 // ponytail: the finished file is held in memory, fine for clips of a few minutes; stream to OPFS if long ones crash.
 async function exportVideo() {
   const [w, h] = SIZES[S.aspect];
-  const fps = Math.min(S.fps, 60), map = slowMap(S.slows, S.from);
+  const fps = Math.min(S.fps, 60);
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
-  let slot = -1;
   S.job = await Conversion.init({
     input: S.input, output,
     tracks: 'primary',      // iPhones add a second, spatial audio track
@@ -400,55 +408,19 @@ async function exportVideo() {
     video: {
       codec: 'avc', forceTranscode: true, allowTransformationMetadata: false,
       quality: new Quality({ bitrate: fps > 40 ? 20e6 : 14e6 }),
+      ...(S.fps > 62 && { frameRate: 60 }),  // slow-mo source
       processedWidth: w, processedHeight: h,
       process: (sample) => {
-        const t = sample.timestamp + S.from, at = map.out(t);
-        // A 120/240 fps source: one frame per 1/60 s of the result, so slow stretches still use the extra frames.
-        if (S.fps > 62) {
-          const n = Math.floor(at * 60 + 1e-3);
-          if (n === slot) return null;
-          slot = n;
-        }
-        drawCrop(t, (ctx, ...a) => sample.draw(ctx, ...a));
-        return new VideoSample(out, { timestamp: at, duration: map.out(t + sample.duration) - at });
+        drawCrop(sample.timestamp + S.from, (ctx, ...a) => sample.draw(ctx, ...a));  // the saved video starts at S.from
+        return out;
       },
     },
-    ...(S.slows.length && { audio: await slowAudio(map) }),
   });
   if (!S.job.isValid) throw new Error('이 영상은 변환할 수 없어요.');
   if (S.job.discardedTracks.some((d) => d.track.isAudioTrack() && d.reason !== 'discarded_by_user')) console.warn('audio dropped', S.job.discardedTracks);
   S.job.onProgress = (p) => { S.progress = p; render(); };
   await S.job.execute();
   return new File([output.target.buffer], `${S.name}-followcam.mp4`, { type: 'video/mp4' });
-}
-
-/** Conversion options that stretch the sound along with the picture; drops it where the browser can't encode sound. */
-async function slowAudio(map) {
-  const source = await S.input.getPrimaryAudioTrack();
-  if (!source) return {};
-  const shape = { numberOfChannels: await source.getNumberOfChannels(), sampleRate: await source.getSampleRate() };
-  if (!(await canEncodeAudio('aac', shape))) {
-    S.hint = '이 기기에선 슬로모션에 소리를 넣을 수 없어서 소리 없이 만들었어요.';
-    return { discard: true };
-  }
-  let tail = null;
-  return {
-    codec: 'aac', forceTranscode: true,
-    process: (sample) => {
-      const { sampleRate, numberOfChannels, numberOfFrames } = sample;
-      const channels = Array.from({ length: numberOfChannels }, (_, planeIndex) => {
-        const plane = new Float32Array(numberOfFrames);
-        sample.copyTo(plane, { planeIndex, format: 'f32-planar' });
-        return plane;
-      });
-      const slowed = slowSound(channels, sampleRate, sample.timestamp + S.from, map, tail);
-      tail = channels.map((c) => c.at(-1));
-      const frames = slowed.channels[0].length, data = new Float32Array(frames * numberOfChannels);
-      if (!frames) return null;
-      slowed.channels.forEach((c, k) => data.set(c, k * frames));
-      return new AudioSample({ data, format: 'f32-planar', numberOfChannels, sampleRate, timestamp: slowed.at });
-    },
-  };
 }
 
 $('save').onclick = async () => {
@@ -509,12 +481,11 @@ function render() {
     || (S.state === 'empty' ? ''
       : S.state === 'trim' ? `쓸 부분만 남기세요. 짧을수록 빨리 끝나요. 지금 ${(S.to - S.from).toFixed(1)}초`
       : !S.path ? (S.both ? '같이 담을 두 사람을 차례로 탭하세요.' : '따라갈 사람의 노란 박스를 탭하세요.')
-      : S.both && !S.picks[1].size ? '이제 같이 담을 다른 사람을 탭하세요.'
+      : S.both && !(live(0).size && live(1).size) ? '이제 같이 담을 다른 사람을 탭하세요.'
       : S.path.tight > 0.1 ? `${S.aspect}에는 둘이 다 안 들어가는 장면이 있어요. 더 넓은 비율을 골라 보세요.`
       : S.preview ? '저장될 화면이에요.'
+      : S.both ? '잘못 잡힌 사람은 초록 박스를 탭해서 해제하세요.'
       : '엉뚱한 사람을 따라가면, 멈추고 맞는 사람을 탭하세요.');
-  $('note').textContent = S.hint;
-  $('note').hidden = !S.hint;
   $('status').classList.toggle('err', !!S.error && !busy());
 }
 render();

@@ -1,6 +1,6 @@
 // Self-check for tracker.js. Run: node check.mjs
 import assert from 'node:assert/strict';
-import { track, cropPath, personAt, nearest, signature, colourGap, middle, merge, doubts, whose, slowAt, toggleSlow, slowMap, slowSound, ASPECTS } from './tracker.js';
+import { track, cropPath, personAt, nearest, signature, colourGap, middle, merge, doubts, whose, repick, ASPECTS } from './tracker.js';
 
 // A walks right, B (bigger) walks left, they cross; A goes undetected at frame 30.
 const samples = [];
@@ -89,10 +89,13 @@ pair.rects.forEach((r, i) => {
 assert.ok(pair.rects[35].h < pair.rects[0].h && pair.tight === 0, 'tightens when they meet');
 assert.ok(cropPath(samples, [boxes, boxesB], { w: 1920, h: 400 }, 9 / 16, 3).tight > 0.5, 'says when they do not fit');
 
-// A corrective tap goes to whoever wears that kit, or to whoever is lost.
+// Both lost: a tap goes to whoever wears that kit.
 const R = who(0, red), B = who(0, blue), picks = [new Map([[0, R]]), new Map([[0, B]])];
-assert.deepEqual([whose(R, picks, [[B], [null]], 0), whose(B, picks, [[null], [R]], 0)], [0, 1], 'whose: kit');
-assert.equal(whose(R, [new Map([[0, R]]), new Map([[0, R]])], [[R], [null]], 0), 1, 'whose: the lost one');
+assert.deepEqual([whose(who(5, red), picks), whose(who(5, blue), picks)], [0, 1], 'whose');
+// Let go of blue, tap red instead: the taps on blue go, the ones on red stay. Tapping blue again keeps them all.
+const taps = new Map([[0, who(0, red)], [4, B], [9, who(9, blue)]]);
+assert.deepEqual([...repick(taps, B, who(5, red)).keys()], [0], 'repick');
+assert.equal(repick(taps, B, B).size, 3, 'repick: same person');
 
 // Doubts: two people of the same height cross around sample 35; a tap just past it settles that.
 const cross = samples.map(({ t }, i) => ({ t, people: [100 + i * 10, 800 - i * 10].map((x) => ({ x, y: 100, w: 100, h: 300 })) }));
@@ -103,19 +106,4 @@ const late = new Map([[59, cross[59].people[0]]]), [before] = doubts(cross, trac
 assert.ok(before.look < before.from, 'tracked backwards: look before it');
 assert.equal(doubts(cross, mine, start, mine).length, 0, 'both in frame: crossing is fine');
 
-// Slow motion
-assert.deepEqual(toggleSlow([], 0.2, 0, 10), [[0, 0.7]]);
-assert.deepEqual(toggleSlow([[1, 2], [5, 6]], 2.3, 0, 10), [[1, 2.8], [5, 6]], 'joins the one it touches');
-assert.deepEqual(toggleSlow([[1, 2], [5, 6]], 1.5, 0, 10), [[5, 6]], 'removes');
-assert.ok(slowAt([[1, 2]], 1) && !slowAt([[1, 2]], 2));
-const map = slowMap([[3, 4], [6, 6.5]], 2);
-assert.deepEqual([2, 3, 3.5, 4, 5, 6.5, 8].map(map.out), [0, 1, 2, 3, 4, 6, 7.5]);
-for (const t of [2, 3.2, 4, 6.1, 9]) assert.ok(Math.abs(map.src(map.out(t)) - t) < 1e-9, 'there and back');
-// A ramp stays a ramp at half slope, with no jump between chunks.
-const ramp = (from) => [Float32Array.from({ length: 100 }, (_, i) => from + i)];
-const slow = slowMap([[0, 1]], 0), one = slowSound(ramp(0), 1000, 0, slow, [-1]), two2 = slowSound(ramp(100), 1000, 0.1, slow, [99]);
-assert.ok(one.channels[0].length === 200 && two2.at === 0.2, 'twice as long');
-const joined = [...one.channels[0], ...two2.channels[0]];
-assert.ok(joined.every((v, i) => !i || Math.abs(v - joined[i - 1] - 0.5) < 1e-3), 'seamless');
-assert.deepEqual(slowSound(ramp(0), 1000, 0, slowMap([], 0), [-1]).channels[0].length, 100, 'normal speed keeps its length');
 console.log('tracker self-check OK');

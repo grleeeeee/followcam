@@ -152,11 +152,16 @@ export function track(samples, keyframes, taken) {
 
 const kitOf = (keyframes) => [...keyframes.values()].find((b) => b.c)?.c;
 
-/** Two people are followed and someone new was tapped at sample i: whose track was wrong (0 or 1)? */
-export function whose(box, picks, tracks, i) {
-  // Kit decides; between similar kits, whoever is lost right now.
-  const score = picks.map((keys, k) => colourGap(box.c, kitOf(keys)) - (tracks[k][i] ? 0 : 0.2));
-  return score[1] < score[0] ? 1 : 0;
+/** Two people are followed, both lost at this moment, and someone was tapped: which of the two is it (0 or 1)? */
+export function whose(box, picks) {
+  const [a, b] = picks.map((keys) => colourGap(box.c, kitOf(keys)));
+  return b < a ? 1 : 0;
+}
+
+/** Someone was let go (was) and another person tapped instead (now): keeps the taps that look more like the new one. */
+export function repick(keyframes, was, now) {
+  if (was === now) return new Map(keyframes);
+  return new Map([...keyframes].filter(([, b]) => colourGap(b.c, now.c) < colourGap(b.c, was.c)));
 }
 
 /**
@@ -259,54 +264,4 @@ export function cropPath(samples, tracks, frame, aspect, zoom = 1, smoothing = 0
     return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, w: a.w + (b.w - a.w) * f, h: a.h + (b.h - a.h) * f };
   };
   return { times, rects, rectAt, tight };
-}
-
-// ---------- slow motion ----------
-
-export const SLOW = 0.5;  // playback speed inside a slow stretch
-
-export const slowAt = (slows, t) => slows.find(([a, b]) => t >= a && t < b);
-
-/** A tap on "slow" at t: removes the stretch there, or adds one second around it (joined to any it touches). */
-export function toggleSlow(slows, t, from, to) {
-  const here = slowAt(slows, t);
-  if (here) return slows.filter((s) => s !== here);
-  let a = Math.max(t - 0.5, from), b = Math.min(t + 0.5, to);
-  const apart = slows.filter(([c, d]) => d < a || c > b);
-  for (const [c, d] of slows) if (d >= a && c <= b) { a = Math.min(a, c); b = Math.max(b, d); }
-  return [...apart, [a, b]].sort((p, q) => p[0] - q[0]);
-}
-
-/** Source time ↔ time in the saved video, which starts at `from` and plays the slow stretches at SLOW speed. */
-export function slowMap(slows, from) {
-  const src = [from], out = [0];
-  for (const [a, b] of slows) {
-    const start = out.at(-1) + a - src.at(-1);
-    src.push(a, b);
-    out.push(start, start + (b - a) / SLOW);
-  }
-  const map = (xs, ys, x) => {
-    let i = xs.length - 1;
-    while (i > 0 && x < xs[i]) i--;
-    const slope = i + 1 < xs.length && xs[i + 1] > xs[i] ? (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) : 1;
-    return ys[i] + (x - xs[i]) * slope;
-  };
-  return { out: (t) => map(src, out, t), src: (t) => map(out, src, t) };
-}
-
-/**
- * Stretches one chunk of sound along with the picture (it drops in pitch, as slow motion does).
- * channels = Float32Array per channel, start = source seconds, tail = last value of each channel in the previous chunk.
- */
-export function slowSound(channels, rate, start, map, tail) {
-  const n = channels[0].length, a = Math.round(map.out(start) * rate), b = Math.round(map.out(start + n / rate) * rate);
-  return {
-    at: a / rate,
-    channels: channels.map((c, k) => Float32Array.from({ length: Math.max(b - a, 0) }, (_, j) => {
-      // One value late, so both neighbours are always in this chunk or its tail.
-      const p = (map.src((a + j) / rate) - start) * rate - 1, i = Math.floor(p + 1e-6), f = Math.max(p - i, 0);
-      const v = (m) => (m < 0 ? tail?.[k] ?? 0 : c[Math.min(m, n - 1)]);
-      return v(i) * (1 - f) + v(i + 1) * f;
-    })),
-  };
 }
