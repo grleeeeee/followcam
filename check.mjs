@@ -1,6 +1,6 @@
 // Self-check for tracker.js. Run: node check.mjs
 import assert from 'node:assert/strict';
-import { track, cropPath, personAt, nearest, ASPECTS } from './tracker.js';
+import { track, cropPath, personAt, nearest, signature, colourGap, middle, merge, ASPECTS } from './tracker.js';
 
 // A walks right, B (bigger) walks left, they cross; A goes undetected at frame 30.
 const samples = [];
@@ -38,6 +38,42 @@ const head = cropPath(samples, tall, frame, 1, 2.5);
 assert.ok(head.rects[30].y <= 200 && head.rects[30].y + head.size.h > 200, 'head stays in frame');
 assert.deepEqual(cropPath([], [], frame, 1, 2).size, { w: 540, h: 540 }, 'empty input');
 
-assert.equal(personAt({ x: 150, y: 150 }, [{ x: 0, y: 0, w: 1000, h: 1000 }, { x: 100, y: 100, w: 100, h: 100 }]).w, 100, 'smallest box under tap');
+assert.equal(personAt({ x: 150, y: 150 }, [{ x: 0, y: 0, w: 1000, h: 1000 }, { x: 100, y: 100, w: 100, h: 100 }]).w, 1000, 'ignores a small box inside the person');
+const two = [{ x: 0, y: 0, w: 100, h: 300 }, { x: 60, y: 0, w: 100, h: 280 }];
+assert.equal(personAt({ x: 95, y: 150 }, two), two[1], 'overlap: nearest middle');
+assert.equal(personAt({ x: 500, y: 150 }, two), null, 'nobody under tap');
 assert.equal(nearest([0, 1, 2], 1.4), 1);
+// Kit colours: a 2x1 image, left pixel red, right pixel blue.
+const img = { width: 2, height: 1, data: new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255]) };
+const red = signature(img, { x: -0.5, y: 0, w: 2, h: 1 }), blue = signature(img, { x: 0.5, y: 0, w: 2, h: 1 });
+assert.ok(colourGap(red, red) < 1e-6 && colourGap(red, blue) > 0.99, 'colour gap');
+
+const who = (x, c) => ({ x, y: 100, w: 100, h: 300, c });
+// Red is hidden at frame 5 while blue steps into the spot; then a cut moves red to the far side.
+const scene = Array.from({ length: 16 }, (_, i) => ({
+  t: i / 15,
+  people: i < 5 ? [who(100, red), who(600, blue)] : i < 8 ? [who(110, blue)] : [who(100, blue), who(1500, red)],
+}));
+const seen = track(scene, new Map([[0, scene[0].people[0]]]));
+assert.ok(seen.slice(5, 8).every((b) => b === null), 'does not jump to the other colour');
+assert.ok(seen[15]?.x === 1500, 'finds the same kit again after a cut');
+// Already drifted onto the look-alike position: the right kit elsewhere wins it back.
+const similar = red.map((v, i) => 0.6 * v + 0.4 * blue[i]);
+const drift = [[who(100, red)], [who(110, similar)], [who(110, similar), who(900, red)]].map((people, i) => ({ t: i / 15, people }));
+assert.equal(track(drift, new Map([[0, drift[0].people[0]]]))[2].x, 900, 'leaves the opponent for the right kit');
+// Merging the whole frame with its middle square drops cut-off and repeated boxes.
+assert.deepEqual(middle(1280, 720), { x: 280, y: 0, side: 720 });
+assert.deepEqual(middle(720, 1280), { x: 0, y: 280, side: 720 });
+assert.equal(middle(1000, 1000), null);
+const det = (x, s, tile, h = 300) => ({ x, y: 100, w: 100, h, s, tile });
+const centre = middle(1280, 720);
+assert.deepEqual(merge([det(500, 0.9), det(505, 0.5, centre), det(905, 0.8, centre), det(510, 0.4, undefined, 60), { ...det(510, 0.4, undefined, 60), y: 340 }], 1280, 720)
+  .map((b) => [b.x, b.y]), [[500, 100], [510, 340]], 'merge');
+// Lost for a long time: a small spectator is still not them.
+const far = Array.from({ length: 12 }, (_, i) => ({ t: i / 15, people: i ? [{ x: 200, y: 100, w: 30, h: 90 }] : [who(100, red)] }));
+assert.ok(track(far, new Map([[0, far[0].people[0]]])).slice(1).every((b) => b === null), 'ignores spectators');
+// A clinch comes out as one wide box; afterwards we still pick ours, not whoever is nearest its middle.
+const clinch = [[who(100, red)], [{ x: 80, y: 100, w: 320, h: 300, c: red }], [who(100, red), who(220, red)]].map((people, i) => ({ t: i / 15, people }));
+const apart = track(clinch, new Map([[0, clinch[0].people[0]]]));
+assert.ok(apart[1].w === 320 && apart[2].x === 100, 'clinch');
 console.log('tracker self-check OK');

@@ -1,5 +1,6 @@
 // Pure tracking + crop math, no browser APIs (so node can self-check it).
-// Boxes are {x, y, w, h} in video pixels, origin top-left. A sample is {t: seconds, people: Box[]}.
+// Boxes are {x, y, w, h} in video pixels, origin top-left, optionally with c = colour signature (their kit).
+// A sample is {t: seconds, people: Box[]}.
 
 export const ASPECTS = { '9:16': 9 / 16, '4:5': 4 / 5, '1:1': 1, '16:9': 16 / 9 };
 
@@ -27,29 +28,103 @@ export function cost(b, a) {
   return Math.hypot(b.x + b.w / 2 - (a.x + a.w / 2), b.y + b.h / 2 - (a.y + a.h / 2)) / h + Math.abs(b.h - a.h) / h;
 }
 
-/** The person under a tap: the smallest box containing the point. */
-export function personAt(p, people) {
-  let best = null;
-  for (const b of people) {
-    if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h && (!best || b.w * b.h < best.w * best.h)) best = b;
+/**
+ * What someone is wearing: colour histograms of the upper and lower half of the middle of their box.
+ * img is ImageData-like {data, width, height}; b is in its pixels. The two halves together sum to 1.
+ */
+export function signature(img, b) {
+  const hist = new Float32Array(128), count = [0, 0];
+  for (let row = 0; row < 48; row++) {
+    const y = Math.floor(b.y + b.h * (0.05 + (0.9 * row) / 48)), half = row < 24 ? 0 : 1;
+    if (y < 0 || y >= img.height) continue;
+    for (let col = 0; col < 16; col++) {
+      const x = Math.floor(b.x + b.w * (0.25 + (0.5 * col) / 16));
+      if (x < 0 || x >= img.width) continue;
+      const i = (y * img.width + x) * 4, d = img.data;
+      hist[half * 64 + (d[i] >> 6) * 16 + (d[i + 1] >> 6) * 4 + (d[i + 2] >> 6)]++;
+      count[half]++;
+    }
   }
-  return best;
+  return hist.map((v, i) => v / (2 * (count[i >> 6] || 1)));
 }
 
-// ponytail: matches on position and size only, so two fighters who clinch can swap; the user re-taps to fix it.
-// Upgrade path if that happens a lot: compare a colour histogram of each box with the picked person's.
-function follow(samples, start, indices, out) {
+/** 0 = same colours, 1 = nothing in common. Unknown (no signature) counts as the same. */
+export function colourGap(a, b) {
+  if (!a || !b) return 0;
+  let same = 0;
+  for (let i = 0; i < a.length; i++) same += Math.sqrt(a[i] * b[i]);
+  return Math.max(0, 1 - same);
+}
+
+/** The middle square of a w x h frame; null if the frame is already squarish. */
+export function middle(w, h) {
+  const side = Math.min(w, h), spare = Math.max(w, h) - side;
+  if (spare < side / 4) return null;
+  return { x: w > h ? Math.round(spare / 2) : 0, y: w > h ? 0 : Math.round(spare / 2), side };
+}
+
+/**
+ * Joins detections from the whole frame and from a tile of it (box.tile, box.s = score): drops people cut off by
+ * the tile's edge and repeats of the same person.
+ */
+export function merge(found, width, height) {
+  const cut = ({ x, y, w, h, tile: t }) => {
+    if (!t) return false;
+    const e = t.side * 0.02;
+    return (t.x > 0 && x <= t.x + e) || (t.x + t.side < width && x + w >= t.x + t.side - e)
+      || (t.y > 0 && y <= t.y + e) || (t.y + t.side < height && y + h >= t.y + t.side - e);
+  };
+  const shared = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const same = (a, b) => {
+    const i = shared(a, b), [small, big] = [a.w * a.h, b.w * b.h].sort((p, q) => p - q);
+    return i > 0.7 * small && small > 0.5 * big;  // a small person behind a big one stays separate
+  };
+  const kept = [];
+  for (const b of found.filter((b) => !cut(b)).sort((a, b) => b.s - a.s)) if (!kept.some((k) => same(k, b))) kept.push(b);
+  // A head or torso reported on its own, inside a whole person: following it would shrink our idea of their height.
+  const part = (a, b) => a.h < 0.6 * b.h && a.y - b.y < 0.2 * b.h && shared(a, b) > 0.8 * a.w * a.h;
+  return kept.filter((a) => !kept.some((b) => part(a, b)));
+}
+
+/**
+ * The person under a tap. Head-only boxes and people further back are much shorter than whoever is meant, so they are
+ * ignored; of the rest, the one whose middle is closest to the tap.
+ */
+export function personAt(p, people) {
+  const under = people.filter((b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h);
+  const tallest = Math.max(0, ...under.map((b) => b.h));
+  const off = (b) => Math.hypot((p.x - b.x - b.w / 2) / b.w, (p.y - b.y - b.h / 2) / b.h);
+  return under.filter((b) => b.h > 0.6 * tallest).sort((a, b) => off(a) - off(b))[0] ?? null;
+}
+
+// Tuned on one sparring clip with clearly different kit: OTHER rejects a neighbour, SAME is sure enough to jump to.
+const OTHER = 0.33, SAME = 0.2, CLEARLY = 0.1;
+
+// ponytail: position + kit colour. Two people in the same colours can still swap in a clinch; the user re-taps.
+// Upgrade path: a person re-identification model.
+function follow(samples, start, kit, indices, out) {
   let last = start, missed = 0;
   for (const i of indices) {
     // ~0.35 box-heights per frame at 15 fps is already a fast lunge; look wider the longer they've been lost.
     const gate = Math.min(0.35 + 0.25 * missed, 2.5);
-    let best = null, bestCost = Infinity;
+    let best = null, bestScore = Infinity;
     for (const p of samples[i].people) {
-      const c = cost(p, last);
-      if (c < bestCost) { best = p; bestCost = c; }
+      const near = cost(p, last), gap = colourGap(p.c, kit), size = p.h / last.h;
+      // Spectators further back and head-only boxes are not them, however long they've been lost.
+      if (size > 0.6 && size < 1.6 && near < gate && gap < OTHER && near + 2 * gap < bestScore) { best = p; bestScore = near + 2 * gap; }
     }
-    if (best && bestCost < gate) { out[i] = best; last = best; missed = 0; }
-    else { out[i] = null; missed++; }
+    // One person anywhere who is dressed like them: take them if we've been lost for a moment (occlusion, a cut in the
+    // video), or if the one nearby is clearly worse, which means we drifted onto the opponent.
+    if (kit) {
+      const [a, b] = samples[i].people.map((p) => ({ p, gap: p.c ? colourGap(p.c, kit) : 1 })).sort((x, y) => x.gap - y.gap);
+      const sure = a && a.gap < SAME && (!b || b.gap - a.gap > CLEARLY);
+      if (sure && a.p.h > 0.6 * last.h && (best ? colourGap(best.c, kit) - a.gap > CLEARLY : missed >= 3)) best = a.p;
+    }
+    out[i] = best;
+    // Two people in a clinch come out as one box wider than tall. Keep the camera on it, but don't move our idea of
+    // where ours is: once they separate, look from where they were alone.
+    if (best && best.w <= best.h) { last = best; missed = 0; }
+    else missed++;
   }
 }
 
@@ -62,8 +137,11 @@ const range = (a, b) => Array.from({ length: Math.max(b - a, 0) }, (_, i) => a +
 export function track(samples, keyframes) {
   const out = new Array(samples.length).fill(null);
   const keys = [...keyframes.keys()].sort((a, b) => a - b);
-  keys.forEach((k, n) => follow(samples, keyframes.get(k), range(k, n + 1 < keys.length ? keys[n + 1] : samples.length), out));
-  if (keys.length) follow(samples, keyframes.get(keys[0]), range(0, keys[0] + 1).reverse(), out);
+  // A hand-placed pin has no colours of its own, so it borrows them from another tap.
+  const known = keys.map((k) => keyframes.get(k).c).find(Boolean);
+  const kit = (k) => keyframes.get(k).c || known;
+  keys.forEach((k, n) => follow(samples, keyframes.get(k), kit(k), range(k + 1, n + 1 < keys.length ? keys[n + 1] : samples.length), out));
+  if (keys.length) follow(samples, keyframes.get(keys[0]), kit(keys[0]), range(0, keys[0]).reverse(), out);
   for (const k of keys) out[k] = keyframes.get(k);  // a tap always counts, even where the detector saw nobody
   return out;
 }

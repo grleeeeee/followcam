@@ -1,6 +1,6 @@
 import { FilesetResolver, ObjectDetector } from './vendor/vision_bundle.mjs';
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, Conversion, Input, Mp4OutputFormat, Output, Quality } from './vendor/mediabunny.min.mjs';
-import { ASPECTS, track, cropPath, personAt, nearest } from './tracker.js';
+import { ASPECTS, track, cropPath, personAt, nearest, signature, middle, merge } from './tracker.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), ov = $('ov'), out = $('out'), seek = $('seek');
@@ -72,8 +72,25 @@ async function getDetector() {
   // ponytail: CPU (wasm) delegate; GPU is faster but flaky on some iOS versions.
   return detector ??= await ObjectDetector.createFromOptions(await FilesetResolver.forVisionTasks('./vendor'), {
     baseOptions: { modelAssetPath: './vendor/efficientdet_lite0.tflite' },
-    runningMode: 'IMAGE', scoreThreshold: 0.3, maxResults: 10, categoryAllowlist: ['person'],
+    runningMode: 'IMAGE', scoreThreshold: 0.3, maxResults: 20, categoryAllowlist: ['person'],
   });
+}
+
+// The model shrinks its input to 320x320, so in a wide shot it misses people. Look at the middle square too.
+// ponytail: twice the work per frame. Squares at both ends as well made it 4x for almost no gain on test clips.
+const square = document.createElement('canvas');
+function detect(det, frame) {
+  const look = (src, tile) => det.detect(src).detections.map(({ boundingBox: b, categories }) => (
+    { x: b.originX + (tile?.x || 0), y: b.originY + (tile?.y || 0), w: b.width, h: b.height, s: categories[0].score, tile }));
+  const found = look(frame);
+  const t = middle(frame.width, frame.height);
+  if (t) {
+    square.width = square.height = t.side;
+    // No source rectangle: WebKit ignores it for decoded frames.
+    square.getContext('2d').drawImage(frame, -t.x, -t.y);
+    found.push(...look(square, t));
+  }
+  return merge(found, frame.width, frame.height);
 }
 
 // Decodes the file itself (no playback), so every phone gets the same evenly spaced samples however slow it is.
@@ -87,7 +104,9 @@ async function analyze() {
   for await (const f of sink.canvasesAtTimestamps(wanted)) {
     if (!f || f.timestamp <= samples.at(-1)?.t) continue;  // low-fps source: same frame twice
     const sx = S.frame.w / f.canvas.width, sy = S.frame.h / f.canvas.height;
-    const people = det.detect(f.canvas).detections.map(({ boundingBox: b }) => ({ x: b.originX * sx, y: b.originY * sy, w: b.width * sx, h: b.height * sy }));
+    const pixels = f.canvas.getContext('2d').getImageData(0, 0, f.canvas.width, f.canvas.height);
+    const people = detect(det, f.canvas).map((b) => (
+      { x: b.x * sx, y: b.y * sy, w: b.w * sx, h: b.h * sy, c: signature(pixels, b) }));
     samples.push({ t: f.timestamp, people });
     S.progress = f.timestamp / S.duration;
     if (samples.length % 4 === 0) { render(); await new Promise((r) => setTimeout(r)); }  // let the page breathe
@@ -199,7 +218,11 @@ function drawOverlay(t) {
     ctx.strokeRect(...c);
   }
   const i = nearest(S.times, t);
-  if (video.paused) for (const p of S.samples[i].people) if (p !== S.boxes[i]) box(p, '#ffd60a', 2);
+  if (video.paused) {
+    // Leave spectators and head-only boxes unmarked, or a busy gym is all yellow.
+    const tallest = Math.max(0, ...S.samples[i].people.map((p) => p.h));
+    for (const p of S.samples[i].people) if (p !== S.boxes[i] && p.h > 0.4 * tallest) box(p, '#ffd60a', 2);
+  }
   if (S.boxes[i]) box(S.boxes[i], '#30d158', 3);
 }
 
